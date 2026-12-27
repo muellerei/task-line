@@ -57,6 +57,8 @@ const WIDE_EMOJI: [number, number][] = [
 export function cellsOf(char: string): number {
   const code = char.codePointAt(0) ?? 0
   if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return 0
+  // Nothing below the combining marks is wide. Most text ends here, without a walk through the list of emoji.
+  if (code < 0x300) return 1
   if ((code >= 0x300 && code <= 0x36f) || code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f)) return 0
   const isWide =
     (code >= 0x1100 && code <= 0x115f) ||
