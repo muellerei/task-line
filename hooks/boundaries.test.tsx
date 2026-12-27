@@ -258,7 +258,10 @@ test('a failed check: refused or errored calls and an earlier list do not count,
   // a refusal is an answer of its own: { deny } and nothing beside it
   const { mount, write } = setup($, on, e => (e.tool === 'Bash' && 'deny' in outcome ? outcome : { result: {}, text: 'x', ...(e.tool === 'Bash' && outcome) }))
   const band = await mount()
-  const run = (command: string, o: object = {}) => ((outcome = o), write({ tool: 'Bash', command }))
+  const run = (command: string, o: object = {}) => {
+    outcome = o
+    return write({ tool: 'Bash', command })
+  }
   const failed = (check: string) => has(band, `${check} failed`)
 
   // a check that fails before any list exists is not held against the list that comes later
@@ -482,7 +485,10 @@ test('a call that was refused or interrupted before it ran is no failed check, w
   let outcome: object = {}
   const { mount, write } = setup($, on, e => (e.tool === 'Bash' ? { result: {}, ...outcome } : { result: {}, text: 'ok' }))
   const band = await mount()
-  const run = (command: string, o: object) => ((outcome = o), write({ tool: 'Bash', command }))
+  const run = (command: string, o: object) => {
+    outcome = o
+    return write({ tool: 'Bash', command })
+  }
   await write({ tool: 'TodoWrite', todos: [todo('Write tests', 'in_progress'), todo('Ship it', 'pending')] })
   const red = () => has(band, '✕')
 
@@ -652,7 +658,10 @@ test('a line that ran several checks says check failed, and only a line that pas
   let outcome: object = {}
   const { mount, write } = setup($, on, e => (e.tool === 'Bash' ? { result: {}, text: 'x', ...outcome } : { result: {}, text: 'ok' }))
   const band = await mount()
-  const run = (command: string, o: object) => ((outcome = o), write({ tool: 'Bash', command }))
+  const run = (command: string, o: object) => {
+    outcome = o
+    return write({ tool: 'Bash', command })
+  }
   await write({ tool: 'TodoWrite', todos: [todo('Write tests', 'in_progress')] })
 
   await run('npm run build && npm test', failedRun)

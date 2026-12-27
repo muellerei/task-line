@@ -76,7 +76,7 @@ Or from a shell: `claude plugin marketplace add muellerei/task-line`, then `clau
 
 ## Requirements
 
-- **Claude Code 2.1.287 or later.** Mods are on by default from that version (an administrator can switch them off). Tested with 2.1.288.
+- **Claude Code 2.1.287 or later.** Mods are on by default from that version (an administrator can switch them off). Tested with 2.1.327.
 - **For the background row: a host whose `Stop` input carries `background_tasks`.** Checked with Claude Code 2.1.327; older versions are not promised. Without the field the row never appears and nothing else changes.
 - **A todo list that Claude keeps.** The mod only shows lists Claude already writes and creates none itself, on purpose: a model does not use a substitute tool unless told to. Without a list the line stays empty.
 
