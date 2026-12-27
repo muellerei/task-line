@@ -4,8 +4,13 @@ All notable changes to task-line are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- `sh check.sh` runs every check in one go: strict validation, tests, types, format, lint, and whether the versions in the README, the CHANGELOG, `plugin.json` and the CI matrix agree. A GitHub workflow runs the same script on every push to `main`, on every pull request and once a week, with Claude Code 2.1.327 and with the latest version. The types that `tsc` needs no longer take a call to the model, so no sign-in is needed.
+
 ### Changed
 
+- The README names 2.1.327 as the tested Claude Code instead of 2.1.288. That is the version 0.5.0 was checked with by hand, and the tests need it: on 2.1.287 to 2.1.314 the five tests of the row above the question dialog fail, because the test kit there cannot draw that dialog. The other 112 pass on 2.1.287, so the minimum stays; the dialog row itself was not checked on those versions.
 - The marketplace entry no longer repeats the plugin description; `plugin.json` is the one place it is kept. The two copies had drifted apart before, and with 0.5.0 both had to be changed by hand. Claude Code takes the description from `plugin.json` when the entry has none: checked with Claude Code 2.1.327, with a separate config, by adding the marketplace from a local path and reading `claude plugin list --available --json`.
 
 ## [0.5.0] - 2026-11-18

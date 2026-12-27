@@ -261,9 +261,25 @@ test('put: the touched list moves to the end, an empty result drops it, faded fi
   expect(moved[1]).toMatchObject({ doneAt: null, isHidden: false })
   // the change sees the tasks held, none for a list that is not there
   let seen: unknown = 'unset'
-  put([], 'a', tasks => ((seen = tasks), []), TWENTY_SECONDS)
+  put(
+    [],
+    'a',
+    tasks => {
+      seen = tasks
+      return []
+    },
+    TWENTY_SECONDS,
+  )
   expect(seen).toEqual([])
-  put([list('a', 2)], 'a', tasks => ((seen = tasks.length), tasks), TWENTY_SECONDS)
+  put(
+    [list('a', 2)],
+    'a',
+    tasks => {
+      seen = tasks.length
+      return tasks
+    },
+    TWENTY_SECONDS,
+  )
   expect(seen).toBe(2)
   // no tasks left: the list is gone, the others stay
   expect(put([list('a', 1), list('b', 1)], 'a', () => [], TWENTY_SECONDS).map(l => l.name)).toEqual(['b'])

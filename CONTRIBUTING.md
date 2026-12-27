@@ -18,17 +18,13 @@ If the line doesn't turn red when a test or build tool you use fails, task-line 
 
 ## Build and check
 
-You need Claude Code (the version is under Requirements in the README) and Node. From a clone:
+You need Claude Code (2.1.327 or later for the tests), Node and Python 3. From a clone:
 
 ```bash
-claude plugin validate .
-claude plugin test .
-claude --plugin-dir . -p "reply with the word ok"   # lays down the types tsc needs, once
-npx -p typescript@5 tsc -p .
-npx prettier@3 --check hooks types
+sh check.sh
 ```
 
-The third line is a short call to the model, so you need to be signed in. Stuck on a step? Tell me. I'd rather fix this page than have you struggle.
+It runs the same checks as the CI, and you don't need to be signed in. Stuck on a step? Tell me. I'd rather fix this page than have you struggle.
 
 ## What makes a change easy to merge
 
