@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import type { Background, Item, Task, TaskList } from '../types'
-import { itemsOf, labelIn, rowShapeOf } from './background'
+import type { Item, RunningTask, Task, TaskList } from '../types'
+import { SHOWN_MAX, endOf, itemsOf, labelIn, labelOf, rowShapeOf, withStarters, withTask, withoutTask } from './background'
 import { LIST_MAX, plain, fit, width } from './cells'
 import { timingOf } from './config'
 import { BUILTIN, closeTasks, issue, put, statusOf, withStatus, writeTask } from './lists'
@@ -18,9 +18,8 @@ const questions = atom({ plugin: 'task-line', key: 'questions' } as const, 0)
 const isOff = atom({ plugin: 'task-line', key: 'isOff' } as const, false)
 // The check (`npm test`, `pytest`, ...) whose last run failed, until it passes or the statuses of a list change (a task moves on, is added or removed).
 const failure = atom({ plugin: 'task-line', key: 'failure' } as const, null as string | null)
-// What the host said at the last stop is running in the background: the first two tasks and how many there are. Replaced at every stop that
-// names a list.
-const background = atom({ plugin: 'task-line', key: 'background' } as const, { shown: [], total: 0 } as Background)
+// What runs in the background, in the order it started. Every stop replaces it with the list of the host.
+const background = atom({ plugin: 'task-line', key: 'running' } as const, [] as RunningTask[])
 
 // The tool of claude-mem's to-do list, whatever the plugin is called in the person's setup: told by how its name ends.
 const WORK_STATE = /^mcp__.+__work_state_write$/
@@ -65,12 +64,16 @@ function backgroundRow({ Box, Text }: Elements, item: Item, index: number, more:
   )
 }
 
-// The rows of the background tasks: one per shown task, `+N` on the last one when more run than are shown.
-const backgroundRows = (elements: Elements, { shown, total }: Background, columns: number) =>
-  shown.map((item, i) => backgroundRow(elements, item, i, i === shown.length - 1 ? total - shown.length : 0, columns))
+// The rows of the background tasks: one for each of the first tasks, `+N` on the last one when more run than are shown.
+const backgroundRows = (elements: Elements, tasks: RunningTask[], columns: number) => {
+  const shown = tasks.slice(0, SHOWN_MAX)
+  return shown.map((item, i) => backgroundRow(elements, item, i, i === shown.length - 1 ? tasks.length - shown.length : 0, columns))
+}
 
+// A call a hook or the person refused, or the tool failed, did nothing.
+const isRefusedOrFailed = (r: { deny?: unknown; isError?: boolean }) => r.deny !== undefined || r.isError === true
 // Only the main conversation counts, and only a call the tool accepted.
-const counts = (e: { agentId?: string }, r: { deny?: unknown; isError?: boolean }) => e.agentId === undefined && r.deny === undefined && !r.isError
+const counts = (e: { agentId?: string }, r: { deny?: unknown; isError?: boolean }) => e.agentId === undefined && !isRefusedOrFailed(r)
 
 // A note for the debug log. A log that fails must not fail the work it reports on, so the failure of the log itself is let go.
 function debugLog($: Engine, text: string) {
@@ -89,6 +92,13 @@ async function safely<T>($: Engine, what: string, work: () => Promise<T>): Promi
     debugLog($, `${what} failed: ${String(error)}`)
     return null
   }
+}
+
+// Adds the row of a task a call just started. `id` is what the result names it by, if it did: without one, or for a call that was refused or
+// failed, nothing started. `command` is given for `Bash` only (see `labelOf`).
+async function noteStart($: Engine, e: CallInput, r: { deny?: unknown; isError?: boolean }, type: string, id: unknown, command?: unknown) {
+  if (isRefusedOrFailed(r) || typeof id !== 'string' || !id) return
+  await safely($, type, () => update($, background, all => withTask(all, { id, type, label: labelOf(e.description, command), startedBy: e.agentId ?? null })))
 }
 
 // One wait per list and stamp, however often the line is drawn meanwhile.
@@ -139,7 +149,13 @@ type WorkStateInput = { list?: unknown; fields?: Record<string, unknown> }
 type PlanInput = { items?: unknown; advance?: unknown; done?: unknown; start?: unknown }
 type CreatedResult = { result?: { task?: { id?: unknown } } }
 type UpdatedResult = { result?: { success?: unknown } }
-type BashResult = { result?: { backgroundTaskId?: unknown } }
+type CallInput = { agentId?: string; description?: unknown }
+// A task that ends with the final answer of its caller (`...EndsWithFinalResponse`) gets no row: the host kills it then, says nothing and
+// leaves it out of the next stop.
+type BashResult = { result?: { backgroundTaskId?: unknown; backgroundEndsWithFinalResponse?: unknown } }
+type TaskStopResult = { result?: { task_id?: unknown } }
+type AgentResult = { result?: { status?: unknown; agentId?: unknown } }
+type MonitorResult = { result?: { taskId?: unknown; endsWithFinalResponse?: unknown } }
 type RenderInput = Parameters<Engine['ui']['resolve']>[0] & { surface: string; viewport?: { columns?: number; isFullscreen?: boolean } }
 
 // The rows of the line, or null when there is nothing to show.
@@ -154,7 +170,7 @@ async function lineOf($: Engine, e: RenderInput, columns: number, timing: Timing
     .filter(l => !l.isHidden && l.tasks.length > 0 && (l.doneAt === null || age(l) < timing.lingerMs))
     .slice(isPlain ? -1 : -MAX_LISTS)
   const running = await read($, background)
-  if (shown.length === 0 && running.total === 0) return null
+  if (shown.length === 0 && running.length === 0) return null
   // A render may not write state: the hide runs just after, once the wait is over.
   for (const l of shown) if (l.doneAt !== null && Number.isFinite(l.doneAt)) hideLater($, l.name, l.doneAt, timing.lingerMs - age(l))
 
@@ -163,9 +179,9 @@ async function lineOf($: Engine, e: RenderInput, columns: number, timing: Timing
   if (shown.length === 0) {
     const elements = $.ui.resolve(e)
     const { Box, Text } = elements
-    const [first] = running.shown
+    const [first] = running
     if (isPlain && first) {
-      const more = running.total - 1
+      const more = running.length - 1
       const rest = more > 0 ? ` +${more}` : ''
       // The room of the description: the 40 columns less the glyph, the kind and `+N`. The description gives way.
       const room = DIALOG_COLUMNS - width(DIALOG_GLYPH) - width(` ${first.type}`) - width(rest)
@@ -396,12 +412,15 @@ export const register: Register = (on, options) => {
   // it neither turns the line red nor takes the red away.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const r = await next(e)
+    // The row of a task comes first: a subagent's call and a command that is no check start one as well.
+    const started = (r as BashResult).result
+    if (started?.backgroundEndsWithFinalResponse !== true) await noteStart($, e, r, 'shell', started?.backgroundTaskId, e.command)
     if (e.agentId !== undefined || r.deny !== undefined) return r
     const checks = checksOf(String(e.command ?? ''))
     if (checks.length === 0) return r
     if (r.isError && !ranAndFailed(r.text)) return r
     // A command started in the background is answered at once, without an error flag and before it has run: it neither passed nor failed.
-    if (e.run_in_background === true || typeof (r as BashResult).result?.backgroundTaskId === 'string') return r
+    if (e.run_in_background === true || typeof started?.backgroundTaskId === 'string') return r
     await safely($, 'Bash', () =>
       r.isError
         ? update($, failure, () => failureKey(checks))
@@ -410,19 +429,54 @@ export const register: Register = (on, options) => {
     return r
   })
 
+  // A subagent sent to the background, and a monitor. Of the input only the description is read.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const r = await next(e)
+    const started = (r as AgentResult).result
+    if (started?.status === 'async_launched') await noteStart($, e, r, 'subagent', started.agentId)
+    return r
+  })
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const r = await next(e)
+    const started = (r as MonitorResult).result
+    if (started?.endsWithFinalResponse !== true) await noteStart($, e, r, 'monitor', started?.taskId)
+    return r
+  })
+
+  // The host reports nothing for a shell or a monitor that Claude stopped itself. Of the result only `task_id` is read.
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const r = await next(e)
+    const id = (r as TaskStopResult).result?.task_id
+    if (isRefusedOrFailed(r) || typeof id !== 'string') return r
+    await safely($, 'TaskStop', () => update($, background, all => withoutTask(all, id, true)))
+    return r
+  })
+
   // Claude asks: the line turns yellow until the person has answered, however many questions are open at once.
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => whileAsked($, 'AskUserQuestion', e.agentId, () => next(e)))
   on('tool.call', { tool: 'ExitPlanMode' }, ($, e, next) => whileAsked($, 'ExitPlanMode', e.agentId, () => next(e)))
 
-  // The host's stop carries what runs in the background (measured: Claude Code 2.1.327). Of each task the kind and the description
-  // are read, and the command only to compare it with the description. The stop itself is not touched: whatever the hooks beneath
-  // answer goes up as it is. What is kept (description and kind of at most two tasks, and how many run) is written before the
-  // answer, since the line is drawn right after the reply and a veto beneath makes the host go on, which ends in the next stop with
-  // the new list.
+  // The host's stop carries what runs in the background (measured: Claude Code 2.1.287 to 2.1.358). Of each task the id, the kind and the
+  // description are read, and the command only to compare it with the description. The stop itself is not touched: whatever the hooks
+  // beneath answer goes up as it is. The list is written before the answer, since the line is drawn right after the reply and a veto
+  // beneath makes the host go on, which ends in the next stop with the new list.
   on('classic.Stop', async ($, e, next) => {
     const items = itemsOf((e as { background_tasks?: unknown }).background_tasks)
-    if (items) await safely($, 'Stop', () => update($, background, () => items))
+    await safely($, 'Stop', () => update($, background, before => withStarters(items, before)))
     return next(e)
+  })
+
+  // The end of a task, as soon as the host puts its notification on the queue (measured: Claude Code 2.1.314 to 2.1.358; 2.1.287 puts
+  // nothing there). The queue also carries other texts, such as a prompt typed while an answer runs: see `endOf` for what is read of them.
+  // The message goes on as the hooks beneath answer it. No other door of the session is hooked.
+  on('session.append', { door: 'queue' }, async ($, e, next) => {
+    const r = await next(e)
+    await safely($, 'queue', async () => {
+      const block = e.message.content[0]
+      const end = endOf(block?.type === 'text' ? block.text : undefined)
+      if (end) await update($, background, all => withoutTask(all, end.id, end.isStopped))
+    })
+    return r
   })
 
   on('session.start', async ($, e, next) => {

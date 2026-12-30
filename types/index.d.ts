@@ -9,11 +9,12 @@ export type TaskList = { name: string; tasks: Task[]; doneAt: number | null; isH
 // A background task the line names: what Claude called it (null when it said nothing) and its kind.
 export type Item = { label: string | null; type: string }
 
-// What the line keeps of the background tasks: the first two, and how many run.
-export type Background = { shown: Item[]; total: number }
+// A background task that runs: what a row needs, the id the host names it by, and the subagent that started it (null for the main
+// conversation and for a task the mod only knows from a stop).
+export type RunningTask = Item & { id: string | null; startedBy: string | null }
 
 declare module 'claude-code' {
   interface PluginState {
-    'task-line': { lists: TaskList[]; questions: number; failure: string | null; isOff: boolean; background: Background }
+    'task-line': { lists: TaskList[]; questions: number; failure: string | null; isOff: boolean; running: RunningTask[] }
   }
 }

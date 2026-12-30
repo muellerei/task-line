@@ -1,6 +1,24 @@
 import { test, expect, mock } from 'claude-code/testing'
 
-import { answerOk, answering, bgRows, call, engine, failedRun, has, mountBand, runCommand, stopBeneath, todo, todos, WORK_STATE } from './test-support'
+import {
+  WORK_STATE,
+  answerOk,
+  answering,
+  append,
+  bgRows,
+  call,
+  endText,
+  engine,
+  failedRun,
+  has,
+  mountBand,
+  notifications,
+  runCommand,
+  stopBeneath,
+  todo,
+  todos,
+  mockSession,
+} from './test-support'
 import type { TestEngine } from './test-support'
 
 const surfaces = ['terminal', 'desktop'] as const
@@ -369,13 +387,12 @@ test('two questions at once keep the line yellow until both are answered', async
   expect(await waiting()).toBe(false)
 })
 
-test('a call with odd input is answered as the tool answered it (the guard `safely` is not reached by any test)', async ($, on) => {
+test('a call with odd input is answered as the tool answered it', async ($, on) => {
   mock.clock(on)
   engine(on)
   answerOk(on)
   // The test kit hands over plain data only, so no input makes the line's own work throw: these two calls show that odd shapes pass. The
-  // guard (`safely`) stays for the host refusing a state write (seen in another mod's debug log: `state.set: denied`), which the kit
-  // cannot simulate; no test reaches it.
+  // guard (`safely`) for a state write the host refuses is tested with the queue, further down.
   const malformed = await call($, { tool: 'TodoWrite', todos: [null] })
   expect(malformed.text).toBe('ok')
   const odd = await call($, { tool: 'mcp__plugin_claude-mem_mcp-search__work_state_write', list: {}, fields: { task: {} } })
@@ -873,18 +890,17 @@ test('a description that reads like the kind still shows both', async ($, on) =>
   expect((await bgRows(band))[0]!.text).toBe('↻shellshell')
 })
 
-test('a stop without the field, or with something else, leaves the rows as they were; a list of broken entries clears them', async ($, on) => {
+test('a stop without the field, or with something else, clears the rows, as does a list of broken entries', async ($, on) => {
   mock.clock(on)
   engine(on)
   stopBeneath(on)
   const band = await mountBand($, 'terminal')
-  await stop($, background(1))
-  await stop($, undefined)
-  expect(await has(band, 'Job 1')).toBe(true)
-  await stop($, 'running')
-  expect(await has(band, 'Job 1')).toBe(true)
-  await stop($, [null, 5])
-  expect(await has(band, '↻')).toBe(false)
+  for (const odd of [undefined, 'running', [null, 5]]) {
+    await stop($, background(1))
+    expect(await has(band, 'Job 1')).toBe(true)
+    await stop($, odd)
+    expect(await has(band, '↻'), JSON.stringify(odd)).toBe(false)
+  }
 })
 
 test('/task-line hides the background rows too, and shows them again', async ($, on) => {
@@ -916,3 +932,340 @@ test('a stop that arrives with the band not drawn yet is not lost', async ($, on
   expect(await has(band, 'Job 1')).toBe(true)
   expect(await has(band, '+1')).toBe(true)
 })
+
+// The rows from the start of a task: the call says what it answers, as `answer`.
+const startSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0]) => {
+  mock.clock(on)
+  engine(on)
+  stopBeneath(on)
+  answering(on, e => e.answer ?? { result: {}, text: 'ok' })
+  return mountBand($, 'terminal')
+}
+const startBash = (id: unknown, extra: object = {}) => ({ text: 'ok', result: { backgroundTaskId: id, ...extra } })
+const startAgent = (id: unknown, status = 'async_launched') => ({ text: 'ok', result: { status, agentId: id } })
+const startMonitor = (id: unknown, extra: object = {}) => ({ text: 'ok', result: { taskId: id, ...extra } })
+const bash = ($: TestEngine, description: unknown, answer: object, extra: object = {}) =>
+  call($, { tool: 'Bash', command: 'sleep 90', description, answer, ...extra })
+const rowTexts = async (band: Awaited<ReturnType<typeof mountBand>>) => (await bgRows(band)).map(r => r.text)
+// `on` for an event or a matcher the types of the kit do not name.
+type AnyOn = (event: string, ...rest: unknown[]) => void
+// Every value the mod writes into its state.
+function writesOf(on: Parameters<typeof answerOk>[0]) {
+  const writes: string[] = []
+  ;(on as never as AnyOn)('state.set', (_: unknown, e: unknown, next: (e: unknown) => unknown) => {
+    writes.push(JSON.stringify(e))
+    return next(e)
+  })
+  return writes
+}
+
+test('a Bash call that answers with a background task is a row at once, check or not, asked for or not', async ($, on) => {
+  const band = await startSetup($, on)
+  await bash($, 'Wait a while', startBash('b1'))
+  expect(await rowTexts(band)).toEqual(['↻Wait a whileshell'])
+})
+
+test('a subagent sent to the background and a monitor are rows at once', async ($, on) => {
+  const band = await startSetup($, on)
+  await call($, { tool: 'Agent', description: 'Count files', prompt: 'count', answer: startAgent('a1') })
+  await call($, { tool: 'Monitor', description: 'Watch the log', command: 'tail -f log', answer: startMonitor('m1') })
+  expect(await rowTexts(band)).toEqual(['↻Count filessubagent', '↻Watch the logmonitor'])
+})
+
+test('no row for a command or an agent in the foreground, without an id, refused or failed', async ($, on) => {
+  const band = await startSetup($, on)
+  await bash($, 'Foreground', { text: 'ok', result: { stdout: '' } })
+  await bash($, 'No id', startBash(''))
+  await bash($, 'Refused', { deny: 'no' })
+  await bash($, 'Failed', { isError: true, ...startBash('b1') })
+  await call($, { tool: 'Agent', description: 'Done', answer: startAgent('a1', 'completed') })
+  await call($, { tool: 'Agent', description: 'No id', answer: startAgent(undefined) })
+  await call($, { tool: 'Agent', description: 'Failed', answer: { isError: true, ...startAgent('a2') } })
+  await call($, { tool: 'Monitor', description: 'No id', answer: startMonitor(5) })
+  await call($, { tool: 'Monitor', description: 'Refused', answer: { deny: 'no' } })
+  expect(await rowTexts(band)).toEqual([])
+})
+
+test('a task started after a stop with two tasks counts into the +N of the second row', async ($, on) => {
+  const band = await startSetup($, on)
+  await stop($, background(2))
+  await bash($, 'Third', startBash('b3'))
+  expect(await rowTexts(band)).toEqual(['↻Job 1shell', '↻Job 2shell+1'])
+})
+
+test('the next stop replaces what the starts added', async ($, on) => {
+  const band = await startSetup($, on)
+  await bash($, 'Wait a while', startBash('b1'))
+  await stop($, [{ id: 'b1', type: 'shell', description: 'Wait a while' }])
+  expect(await rowTexts(band)).toEqual(['↻Wait a whileshell'])
+  await stop($, [])
+  expect(await rowTexts(band)).toEqual([])
+})
+
+test('a task started without a description shows its kind in its place', async ($, on) => {
+  const band = await startSetup($, on)
+  await bash($, undefined, startBash('b1'))
+  await call($, { tool: 'Agent', answer: startAgent('a1') })
+  expect(await rowTexts(band)).toEqual(['↻shell', '↻subagent'])
+})
+
+test('the answer of a call that starts a task, or stops one, goes on unchanged', async ($, on) => {
+  await startSetup($, on)
+  for (const [tool, answer] of [
+    ['Bash', startBash('b1')],
+    ['Agent', startAgent('a1')],
+    ['Monitor', startMonitor('m1')],
+    ['TaskStop', { text: 'ok', result: { task_id: 'b1' } }],
+  ] as const) {
+    const result = await call($, { tool, command: 'sleep 90', answer })
+    expect(result, tool).toEqual(expect.objectContaining(answer))
+  }
+})
+
+test('a command given as the description of its own start is neither drawn nor kept', async ($, on) => {
+  const writes = writesOf(on)
+  const band = await startSetup($, on)
+  const command = 'curl -H "Authorization: secret" host'
+  await call($, { tool: 'Bash', command, description: command, answer: startBash('b1') })
+  expect(await rowTexts(band)).toEqual(['↻shell'])
+  expect(writes.join()).toContain('b1')
+  expect(writes.join()).not.toContain('secret')
+})
+
+test('a task a subagent starts is a row at once, and its Bash calls still change neither red nor the lists', async ($, on) => {
+  const band = await startSetup($, on)
+  await call($, { tool: 'TodoWrite', todos: [todo('Write tests', 'in_progress')] })
+  await call($, { tool: 'Bash', command: 'npm test', agentId: 'sub', answer: { result: {}, ...failedRun } })
+  expect(await has(band, 'npm test failed')).toBe(false)
+  await call($, { tool: 'Bash', command: 'npm test', answer: { result: {}, ...failedRun } })
+  await call($, { tool: 'Bash', command: 'npm test', agentId: 'sub', answer: { result: {}, text: 'ok' } })
+  expect(await has(band, 'npm test failed')).toBe(true)
+  await bash($, 'Wait a while', startBash('b1'), { agentId: 'sub' })
+  await call($, { tool: 'Agent', description: 'Count files', agentId: 'sub', answer: startAgent('a1') })
+  await call($, { tool: 'Monitor', description: 'Watch the log', agentId: 'sub', answer: startMonitor('m1') })
+  expect(await rowTexts(band)).toEqual(['↻Wait a whileshell', '↻Count filessubagent+1'])
+  expect(await has(band, '0/1')).toBe(true)
+})
+
+test('the description of a start is made safe and cut like the one of a stop', async ($, on) => {
+  const writes = writesOf(on)
+  const band = await startSetup($, on)
+  await bash($, 'a\u001b[31mb\nc\u202ed', startBash('b1'))
+  await bash($, 'x'.repeat(300), startBash('b2'))
+  const texts = await rowTexts(band)
+  expect(texts[0]).toBe('↻ab cdshell')
+  const state = writes.join()
+  for (const raw of ['\\u001b', '\\n', '\u202e']) expect(state, JSON.stringify(raw)).not.toContain(raw)
+  expect(state).toContain(`${'x'.repeat(199)}…`)
+  expect(state).not.toContain('x'.repeat(200))
+})
+
+test('a task the host ends with its caller has no row, any other value than true leaves it one', async ($, on) => {
+  const band = await startSetup($, on)
+  await bash($, 'Ends', startBash('b1', { backgroundEndsWithFinalResponse: true }), { agentId: 'sub' })
+  await call($, { tool: 'Monitor', description: 'Ends too', agentId: 'sub', answer: startMonitor('m1', { endsWithFinalResponse: true }) })
+  expect(await rowTexts(band)).toEqual([])
+  await bash($, 'Stays', startBash('b2', { backgroundEndsWithFinalResponse: false }))
+  await bash($, 'Stays as well', startBash('b3', { backgroundEndsWithFinalResponse: 'true' }))
+  await call($, { tool: 'Monitor', description: 'Stays too', answer: startMonitor('m2', { endsWithFinalResponse: 'true' }) })
+  expect(await rowTexts(band)).toEqual(['↻Staysshell', '↻Stays as wellshell+1'])
+})
+
+test('a start with a known id replaces its row and does not add one', async ($, on) => {
+  const band = await startSetup($, on)
+  await bash($, 'First name', startBash('b1'))
+  await bash($, 'Other', startBash('b2'))
+  await bash($, 'Second name', startBash('b1'))
+  expect(await rowTexts(band)).toEqual(['↻Second nameshell', '↻Othershell'])
+})
+
+// The rows until the end of a task: the host's notification on the queue, or `TaskStop`.
+const endSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0]) => {
+  mockSession(on)
+  return startSetup($, on)
+}
+const running = (id: string, description: string, type = 'shell') => ({ id, type, description, status: 'running' })
+const stopTask = ($: TestEngine, id: unknown, extra: object = {}) =>
+  call($, { tool: 'TaskStop', task_id: id, answer: { text: 'ok', result: { task_id: id, command: 'sleep 90' } }, ...extra })
+
+test('a notification with a status takes the row of its task, for every kind and word, without a stop', async ($, on) => {
+  const band = await endSetup($, on)
+  for (const type of ['shell', 'subagent', 'monitor']) {
+    for (const status of ['completed', 'failed', 'killed', 'exploded']) {
+      await stop($, [running('t1', 'Job', type)])
+      expect(await rowTexts(band)).toHaveLength(1)
+      await append($, endText('t1', status))
+      expect(await rowTexts(band), `${type} ${status}`).toEqual([])
+    }
+  }
+})
+
+test('the end of one task takes that row only, the next one moves up and +N counts down', async ($, on) => {
+  const band = await endSetup($, on)
+  for (const n of [1, 2, 3, 4]) await bash($, `Job ${n}`, startBash(`b${n}`))
+  await append($, endText('b4'))
+  expect(await rowTexts(band)).toEqual(['↻Job 1shell', '↻Job 2shell+1'])
+  await bash($, 'Job 4', startBash('b4'))
+  await append($, endText('b1'))
+  expect(await rowTexts(band)).toEqual(['↻Job 2shell', '↻Job 3shell+1'])
+})
+
+test('a task only a stop named goes with its notification too', async ($, on) => {
+  const band = await endSetup($, on)
+  await stop($, [running('b2dwzifl9', 'Sleep')])
+  await append($, notifications.shellEnd)
+  expect(await rowTexts(band)).toEqual([])
+})
+
+test('a notification of output leaves the row', async ($, on) => {
+  const band = await endSetup($, on)
+  await stop($, [running('bzcya10br', 'Watch', 'monitor')])
+  await append($, notifications.monitorOutput)
+  for (const event of ['<status>completed</status>', 'log: [Monitor expired after 30s'])
+    await append($, notifications.monitorOutput.replace('<event>tick</event>', `<event>${event}</event>`))
+  await append($, notifications.monitorOutput.replace('fg-monitor', '[Monitor expired after '))
+  expect(await rowTexts(band)).toEqual(['↻Watchmonitor'])
+})
+
+test('other text on the queue changes nothing and is not kept', async ($, on) => {
+  const writes = writesOf(on)
+  const band = await endSetup($, on)
+  await stop($, [running('b1', 'Watch')])
+  const before = writes.length
+  const report = `${notifications.agentReport}\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>x</summary>`
+  for (const text of ['my secret plan', `secret ${endText('b1')}`, report, '<task-notification>\n<status>completed</status>\n<summary>secret</summary>'])
+    await append($, text)
+  expect(await rowTexts(band)).toEqual(['↻Watchshell'])
+  expect(writes.slice(before)).toEqual([])
+})
+
+test('a notification that comes twice, and one for an unknown id, change nothing', async ($, on) => {
+  const band = await endSetup($, on)
+  await stop($, [running('b1', 'One'), running('b2', 'Two')])
+  await append($, endText('b1'))
+  await append($, endText('b1'))
+  await append($, endText('nobody', 'killed'))
+  expect(await rowTexts(band)).toEqual(['↻Twoshell'])
+})
+
+test('the queue hands on what the hook beneath answered, also when writing the state fails', async ($, on) => {
+  let isDenying = false
+  let refused = 0
+  const hook = on as never as AnyOn
+  hook('state.set', (_: unknown, e: unknown, next: (e: unknown) => unknown) => {
+    if (!isDenying) return next(e)
+    refused++
+    return { deny: 'no' }
+  })
+  // What the host answers beneath the mod, and what the mod logs about its own failure.
+  const answers: unknown[] = []
+  hook('session.append', { door: 'queue' }, async (_: unknown, e: unknown, next: (e: unknown) => Promise<object>) => {
+    const answer = await next(e)
+    answers.push(answer)
+    return answer
+  })
+  const logs: string[] = []
+  hook('ui.log', (_: unknown, e: unknown) => {
+    logs.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  const band = await endSetup($, on)
+  await stop($, [running('b1', 'Job')])
+  isDenying = true
+  const result = await append($, endText('b1'))
+  expect(refused).toBe(1)
+  expect(result).toEqual(answers[0] as never)
+  expect(logs.join()).toContain('queue failed')
+  expect(await rowTexts(band)).toEqual(['↻Jobshell'])
+})
+
+test('TaskStop takes the row of the task it stopped, also when a subagent calls it, and hands its answer on', async ($, on) => {
+  const band = await startSetup($, on)
+  for (const type of ['shell', 'monitor', 'subagent']) {
+    for (const extra of [{}, { agentId: 'sub' }]) {
+      await stop($, [running('t1', 'Job', type)])
+      const result = await stopTask($, 't1', extra)
+      expect(await rowTexts(band), type).toEqual([])
+      expect(result).toEqual(expect.objectContaining({ result: { task_id: 't1', command: 'sleep 90' } }))
+    }
+  }
+})
+
+test('TaskStop that was refused, failed or names no task leaves the row', async ($, on) => {
+  const band = await startSetup($, on)
+  await stop($, [running('t1', 'Job')])
+  await stopTask($, 't1', { answer: { deny: 'no' } })
+  await stopTask($, 't1', { answer: { isError: true, text: 'no', result: { task_id: 't1' } } })
+  await stopTask($, 't1', { answer: { text: 'ok', result: {} } })
+  expect(await rowTexts(band)).toEqual(['↻Jobshell'])
+})
+
+test('an expired or stopped monitor loses its row', async ($, on) => {
+  const band = await endSetup($, on)
+  for (const [id, text] of [
+    ['bk1m033n7', notifications.monitorExpired],
+    ['bgh5vefvg', notifications.monitorExpiredSilent],
+    ['bstop1234', notifications.monitorStopped],
+  ] as const) {
+    await stop($, [running(id, 'Watch', 'monitor')])
+    await append($, text)
+    expect(await rowTexts(band), id).toEqual([])
+  }
+})
+
+test('a subagent that waits for its shell loses its row, the shell keeps its own', async ($, on) => {
+  const band = await endSetup($, on)
+  await call($, { tool: 'Agent', description: 'Worker', answer: startAgent('a9f802ea2e3941d90') })
+  await bash($, 'Its shell', startBash('s1'), { agentId: 'a9f802ea2e3941d90' })
+  await append($, notifications.agentWaiting)
+  expect(await rowTexts(band)).toEqual(['↻Its shellshell'])
+  await append($, endText('s1'))
+  expect(await rowTexts(band)).toEqual([])
+})
+
+// A subagent with a shell, a monitor and a subagent of its own, next to a shell of the main conversation.
+const family = async ($: TestEngine) => {
+  await call($, { tool: 'Agent', description: 'Worker', answer: startAgent('agent') })
+  await bash($, 'Its shell', startBash('s1'), { agentId: 'agent' })
+  await call($, { tool: 'Monitor', description: 'Its monitor', agentId: 'agent', answer: startMonitor('m1') })
+  await call($, { tool: 'Agent', description: 'Its child', agentId: 'agent', answer: startAgent('child') })
+  await bash($, 'Main shell', startBash('s2'))
+}
+const left = ['↻Its childsubagent', '↻Main shellshell']
+const familyStop = () => [
+  running('agent', 'Worker', 'subagent'),
+  running('s1', 'Its shell'),
+  running('m1', 'Its monitor', 'monitor'),
+  running('child', 'Its child', 'subagent'),
+  running('s2', 'Main shell'),
+]
+const endings = {
+  notification: ($: TestEngine) => append($, endText('agent', 'killed')),
+  TaskStop: ($: TestEngine) => stopTask($, 'agent'),
+}
+
+for (const [way, end] of Object.entries(endings)) {
+  test(`a subagent stopped by ${way} takes its shell and monitor along, not its subagent or another shell`, async ($, on) => {
+    // only the notification needs the session of the kit, which older versions lack
+    const band = await (way === 'TaskStop' ? startSetup : endSetup)($, on)
+    await family($)
+    await end($)
+    expect(await rowTexts(band)).toEqual(left)
+  })
+
+  test(`a subagent stopped by ${way} takes its tasks along after a stop, and after it reported that it waits`, async ($, on) => {
+    const band = await endSetup($, on)
+    await family($)
+    await stop($, familyStop())
+    await end($)
+    expect(await rowTexts(band)).toEqual(left)
+    await stop($, [])
+    await family($)
+    await append($, endText('agent'))
+    // the host no longer lists the waiting subagent, its tasks stay
+    await stop($, familyStop().slice(1))
+    expect(await rowTexts(band)).toHaveLength(2)
+    await end($)
+    expect(await rowTexts(band)).toEqual(left)
+  })
+}
