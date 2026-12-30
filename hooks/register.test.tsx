@@ -854,6 +854,16 @@ test('a task without a description shows its kind in its place, in the normal co
   expect(await has(band, 'sleep')).toBe(false)
 })
 
+test('a task whose description is its command shows its kind, and the command nowhere', async ($, on) => {
+  mock.clock(on)
+  engine(on)
+  stopBeneath(on)
+  const band = await mountBand($, 'terminal')
+  await stop($, [{ type: 'shell', description: 'sleep 90', command: 'sleep 90' }])
+  expect((await bgRows(band))[0]!.text).toBe('↻shell')
+  expect(await has(band, 'sleep')).toBe(false)
+})
+
 test('a description that reads like the kind still shows both', async ($, on) => {
   mock.clock(on)
   engine(on)

@@ -414,10 +414,11 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => whileAsked($, 'AskUserQuestion', e.agentId, () => next(e)))
   on('tool.call', { tool: 'ExitPlanMode' }, ($, e, next) => whileAsked($, 'ExitPlanMode', e.agentId, () => next(e)))
 
-  // The host's stop carries what runs in the background (measured: Claude Code 2.1.327). Only the kind and the description of each task
-  // are read. The stop itself is not touched: whatever the hooks beneath answer goes up as it is. What is kept (description and kind of
-  // at most two tasks, and how many run) is written before the answer, since the line is drawn right after the reply and a veto beneath
-  // makes the host go on, which ends in the next stop with the new list.
+  // The host's stop carries what runs in the background (measured: Claude Code 2.1.327). Of each task the kind and the description
+  // are read, and the command only to compare it with the description. The stop itself is not touched: whatever the hooks beneath
+  // answer goes up as it is. What is kept (description and kind of at most two tasks, and how many run) is written before the
+  // answer, since the line is drawn right after the reply and a veto beneath makes the host go on, which ends in the next stop with
+  // the new list.
   on('classic.Stop', async ($, e, next) => {
     const items = itemsOf((e as { background_tasks?: unknown }).background_tasks)
     if (items) await safely($, 'Stop', () => update($, background, () => items))

@@ -59,7 +59,7 @@ While Claude Code reports work running in the background (a shell command starte
 ↻ Count to three slowly subagent +2
 ```
 
-A task that comes without a description shows its kind in the description's place. The command of a task is never shown. In a narrow window the description gives way first, then the kind; `+N` is never cut.
+A task that comes without a description shows its kind in the description's place. So does a task whose description equals its command, which is what the host sends when Claude gave none. The `command` field of a task is never shown, and neither is a description equal to it. Anything else Claude writes into a description is in the row, a command included. In a narrow window the description gives way first, then the kind; `+N` is never cut.
 
 It stays until a later answer ends with nothing left running. It has no bar, no percent and no `×`, and it never goes away on a timer: a task that is still running is not finished, and a forgotten one is what the row is for. `/task-line` hides it with the rest of the line.
 
@@ -134,7 +134,7 @@ The line is filled from tool calls Claude already makes, so it needs no extra in
 | `TaskCreate`, `TaskUpdate` | one list, items added and changed |
 | `work_state_write` (the to-do list tool of [claude-mem](https://github.com/thedotmack/claude-mem), which task-line is not affiliated with, or any MCP tool of that name) | one list per `list`, items from `fields.task` and `fields.status` |
 | `update_plan` (the task list of the desktop app's Code tab) | one list, replaced by `items`, moved on by `advance`, `done` and `start`; the turn's `wrap_up` finishes it |
-| `Stop` (the host's event when an answer ends) | the rows of background tasks: the `type` and the `description` of each entry of `background_tasks`, the first two shown and the rest counted |
+| `Stop` (the host's event when an answer ends) | the rows of background tasks: the `type` and the `description` of each entry of `background_tasks` (and its `command`, only to compare the two), the first two shown and the rest counted |
 
 A kind the mod does not know is shown as the host sent it, cut at 12 characters. A description is cut at 200 characters like a task name. Scheduled wake-ups and cron jobs do not count: they wait, they do not run. A task of the `Monitor` tool comes with the kind `shell` (measured with 2.1.327; the footer of Claude Code calls it a monitor), so the row says `shell` for it. Whether a monitor of an MCP server, such as the live updates of a published page, comes as `monitor` was not checked.
 
@@ -188,7 +188,7 @@ A failing test or build command turns the newest list red (a list that is alread
 A test fails when a hook on another event is added.
 
 - The mod sees the `Bash` commands Claude runs and the task names of the lists. It keeps the lists and the name of a failed check in the mod's session state, nothing else of a command.
-- It receives the whole input of the host's `Stop` event, which includes Claude's last message and the path of the transcript. It reads only whether `background_tasks` is a list and, of each entry, the `type` and the `description`. Commands, the last message and the rest of the input are not read and not kept. It keeps the description and the kind of at most two tasks, and how many run.
+- It receives the whole input of the host's `Stop` event, which includes Claude's last message and the path of the transcript. It reads only whether `background_tasks` is a list and, of each entry, the `type`, the `description` and the `command`. The `command` is only compared with the `description`, never kept or shown: when the two are equal, the description counts as missing. The last message and the rest of the input are not read and not kept. It keeps the description and the kind of at most two tasks, and how many run.
 - It reads and writes no files and makes no network calls itself. It does not read Claude's memory, the chat history, summaries or your files.
 - It sees the inputs of tool calls Claude makes, and of a result only what it needs:
   - of a `Bash` result the error flag, whether the text starts with `Exit code` and a number (and is not an interrupt or a timeout), and whether a background task started

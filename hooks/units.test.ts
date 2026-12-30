@@ -889,13 +889,25 @@ test('itemsOf: an empty list is a list, a missing field or a non-list is no answ
   for (const odd of [undefined, null, 'x', 5, {}, { length: 1 }]) expect(itemsOf(odd), JSON.stringify(odd)).toBeUndefined()
 })
 
-test('itemsOf: a missing, empty or blank description is no label, and the command is never read', () => {
+test('itemsOf: a missing, empty or blank description is no label, and the command is not taken in its place', () => {
   const none = [{ type: 'shell' }, { type: 'shell', description: '' }, { type: 'shell', description: '   ' }, { type: 'shell', description: undefined }]
   expect(itemsOf(none)?.shown.map(i => i.label)).toEqual([null, null])
   expect(itemsOf(none)?.total).toBe(4)
   const only = itemsOf([{ type: 'shell', command: 'curl -H "Authorization: secret" host' }])
   expect(only).toEqual({ shown: [{ label: null, type: 'shell' }], total: 1 })
   expect(JSON.stringify(only)).not.toContain('secret')
+})
+
+test('itemsOf: a description that equals the command is no label, one that differs from it is', () => {
+  const command = 'curl -H "Authorization: secret" host'
+  const echoed = itemsOf([{ type: 'shell', description: command, command }])
+  expect(echoed).toEqual({ shown: [{ label: null, type: 'shell' }], total: 1 })
+  expect(JSON.stringify(echoed)).not.toContain('secret')
+  // Compared as they come: cleaned first, a command over several lines would no longer equal itself.
+  const lines = 'curl \\\n  -H "Authorization: secret" host'
+  expect(itemsOf([{ type: 'shell', description: lines, command: lines }])?.shown).toEqual([{ label: null, type: 'shell' }])
+  const named = itemsOf([{ type: 'shell', description: 'Fetch the status', command }])
+  expect(named).toEqual({ shown: [{ label: 'Fetch the status', type: 'shell' }], total: 1 })
 })
 
 test('itemsOf: a description that reads like the kind is still a label', () => {
