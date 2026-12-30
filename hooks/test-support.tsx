@@ -1,5 +1,6 @@
 // What the tests share: the host's drawing and tool answers as a test says them, and the questions a test asks of a mounted line.
 
+import { mock } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 export type TestEngine = Parameters<TestBody>[0]
@@ -52,3 +53,56 @@ export const stopBeneath = (on: TestOn) => on('classic.Stop', () => ({}) as neve
 export type BackgroundRow = { text: string; children: { props: Record<string, unknown> }[] }
 export const bgRows = async (band: Band) =>
   (await band.findAll({ type: 'Box' })).filter(b => String(b.props.key ?? '').startsWith('background:')) as unknown as BackgroundRow[]
+
+// What the host puts on the queue about a task, as measured with Claude Code 2.1.358. Paths and long notes are cut to `…`.
+const notification = (lines: string[]) => ['<task-notification>', ...lines, '</task-notification>'].join('\n')
+const monitorEvent = (id: string, name: string, event: string) =>
+  notification([`<task-id>${id}</task-id>`, `<summary>Monitor event: "${name}"</summary>`, `<event>${event}</event>`])
+
+// The end of a task as the host words it, for any id and status.
+export const endText = (id: string, status = 'completed') =>
+  notification([
+    `<task-id>${id}</task-id>`,
+    '<tool-use-id>toolu_018kBiWXhmF1yuPbYsjYzyWe</tool-use-id>',
+    `<output-file>/…/tasks/${id}.output</output-file>`,
+    `<status>${status}</status>`,
+    `<summary>Background command "Run sleep 90.61 in background" ${status} (exit code 0)</summary>`,
+  ])
+
+export const notifications = {
+  shellEnd: endText('b2dwzifl9'),
+  agentWaiting: notification([
+    '<task-id>a9f802ea2e3941d90</task-id>',
+    '<tool-use-id>toolu_01FdnvN6Soh5bsh9zFdagqWM</tool-use-id>',
+    '<output-file>/…/tasks/a9f802ea2e3941d90.output</output-file>',
+    '<status>completed</status>',
+    '<summary>Agent "fg-agent" is waiting on its own background work</summary>',
+    '<note>This agent stopped with background work of its own still running. …</note>',
+    '<result>…</result>',
+    '<usage><subagent_tokens>20982</subagent_tokens><tool_uses>1</tool_uses><duration_ms>4829</duration_ms></usage>',
+  ]),
+  agentKilled: notification([
+    '<task-id>a04ede4b3daf7835a</task-id>',
+    '<tool-use-id>toolu_013MAMMk4eDxnSniFjM9bB54</tool-use-id>',
+    '<output-file>/…/tasks/a04ede4b3daf7835a.output</output-file>',
+    '<status>killed</status>',
+    '<summary>Agent "victim" was stopped by Claude</summary>',
+    '<note>A task-notification fires each time this agent stops …</note>',
+  ]),
+  monitorOutput: monitorEvent('bzcya10br', 'fg-monitor', 'tick'),
+  monitorExpired: monitorEvent('bk1m033n7', 'mon-busy', '[Monitor expired after 30s with 1 event delivered. Re-arm it if you still need the watch.]'),
+  monitorExpiredSilent: monitorEvent(
+    'bgh5vefvg',
+    'sub-mon',
+    '[Monitor expired after 30s with no events delivered. Re-arm it if you still need the watch \u2014 and widen the filter if silence was unexpected.]',
+  ),
+  monitorStopped: monitorEvent('bstop1234', 'page', '[Monitor stopped]'),
+  agentReport: '<agent-message from="a632d0de92d6b5f39">\n[Subagent hand-back] The text below is the final report of a subagent …',
+}
+
+// The session of the kit, which `$.session.append` needs. The types of the kit do not name it, and the kit of 2.1.287 has no `mock.session`.
+export const mockSession = (on: TestOn) => (mock as never as { session: (on: TestOn) => void }).session(on)
+
+// A row of the session, by default one of the queue. The engine's type for the arguments names no door.
+export const append = ($: TestEngine, text: string, door = 'queue') =>
+  $.session.append({ door, message: { type: 'user', role: 'user', content: [{ type: 'text', text }] } } as never)

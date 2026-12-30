@@ -1,6 +1,6 @@
 import { test, expect, mock } from 'claude-code/testing'
 
-import { answerOk, call, stopBeneath, todo } from './test-support'
+import { answerOk, answering, append, call, endText, stopBeneath, todo, mockSession } from './test-support'
 import type { TestEngine } from './test-support'
 import { width } from './cells'
 
@@ -73,4 +73,16 @@ test('in the dialog a task without a description shows its kind in its place', a
   await stop($, [{ type: 'shell', command: 'sleep 90' }])
   const view = await dialog($)
   expect((await view.findAll({ type: 'Text' })).map(t => t.text)).toEqual([' ↻ ', 'shell'])
+})
+
+test('the dialog without a list shows a started task, until its notification', async ($, on) => {
+  mock.clock(on)
+  mockSession(on)
+  answering(on, () => ({ text: 'ok', result: { backgroundTaskId: 'b1' } }))
+  await call($, { tool: 'Bash', command: 'sleep 90', description: 'Run the build' })
+  const view = await dialog($)
+  expect(await view.find({ type: 'Text', text: 'Run the build' })).toBeDefined()
+  expect((await rowsOf(view)).length).toBe(1)
+  await append($, endText('b1'))
+  expect(await (await dialog($)).find({ text: '↻' })).toBeUndefined()
 })

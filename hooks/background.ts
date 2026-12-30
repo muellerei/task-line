@@ -1,30 +1,65 @@
-// The background work of the session: what the host says is running, as far as the line shows it.
+// The background work of the session: what runs, as far as the line knows it from the host.
 
-import type { Background, Item } from '../types'
+import type { Item, RunningTask } from '../types'
 import { TYPE_MAX, fit, plain, width } from './cells'
 
 // How many tasks the line names. The rest is a count.
 export const SHOWN_MAX = 2
 
-// The first two tasks of the `background_tasks` the host sends with a stop, and how many there are. Of each entry the `type` and the
-// `description` are read, and the `command` only to compare it with the description: the host puts the command there when the call had
-// none, so a description equal to it counts as missing. A description that is missing or empty is no label (`null`), so that one that
-// reads like the kind (`shell`) is still a label. A kind the host names without text counts as `task`. Entries that are no objects do not count.
-// `undefined` when the field is missing or no array: the caller keeps what it has. An array is final, also an empty one, or one whose
-// entries are all unusable.
-export function itemsOf(tasks: unknown): Background | undefined {
-  if (!Array.isArray(tasks)) return undefined
-  const shown: Item[] = []
-  let total = 0
+// What the call was about, from the description Claude gave. The command is only compared with it: the host puts the command there when the
+// call had none, so a description equal to it counts as missing. A description that is missing or empty is no label (`null`), so that one
+// that reads like the kind (`shell`) is still a label.
+export const labelOf = (description: unknown, command: unknown): string | null => (description === command ? null : plain(description) || null)
+
+// The tasks of the `background_tasks` the host sends with a stop, in its order. Of each entry the `id`, the `type` and the `description` are
+// read, and the `command` as `labelOf` says. A kind the host names without text counts as `task`. Entries that are no objects do not count.
+// A missing field or a non-list is an empty list. The host does not say which subagent started a task (see `withStarters`).
+export function itemsOf(tasks: unknown): RunningTask[] {
+  if (!Array.isArray(tasks)) return []
+  const items: RunningTask[] = []
   for (const entry of tasks) {
     if (typeof entry !== 'object' || entry === null) continue
-    total++
-    if (shown.length >= SHOWN_MAX) continue
-    const { type, description, command } = entry as { type?: unknown; description?: unknown; command?: unknown }
-    shown.push({ label: description === command ? null : plain(description) || null, type: plain(type, TYPE_MAX) || 'task' })
+    const { id, type, description, command } = entry as { id?: unknown; type?: unknown; description?: unknown; command?: unknown }
+    items.push({ id: typeof id === 'string' ? id : null, label: labelOf(description, command), type: plain(type, TYPE_MAX) || 'task', startedBy: null })
   }
-  return { shown, total }
+  return items
 }
+
+// The list of a stop, with the starter the mod noted for every id the host still names.
+export const withStarters = (tasks: RunningTask[], before: RunningTask[]): RunningTask[] =>
+  tasks.map(task => ({ ...task, startedBy: before.find(old => old.id !== null && old.id === task.id)?.startedBy ?? null }))
+
+// The list with a task that just started: at the end, or in place of the one with the same id.
+export const withTask = (tasks: RunningTask[], task: RunningTask): RunningTask[] =>
+  tasks.some(old => old.id === task.id) ? tasks.map(old => (old.id === task.id ? task : old)) : [...tasks, task]
+
+// What the end of a task looks like on the queue (measured, Claude Code 2.1.314 to 2.1.358). The text of the host is not documented.
+const NOTIFICATION = '<task-notification>'
+// A monitor that expires or is stopped sends no status: its event starts with one of these.
+const MONITOR_ENDS = ['[Monitor expired after ', '[Monitor stopped]']
+
+// The task whose end a text of the queue reports, or null. Only a text that starts as a notification is read further, and of it the part
+// before `<summary>`: the id and the status, so that output quoted further down cannot end a task. Without a status, the start of the
+// event is compared as well. Any status is an end.
+export function endOf(text: unknown): { id: string; isStopped: boolean } | null {
+  if (typeof text !== 'string' || !text.startsWith(NOTIFICATION)) return null
+  const summary = text.indexOf('<summary>')
+  if (summary < 0) return null
+  const head = text.slice(0, summary)
+  const id = /<task-id>([^<]+)<\/task-id>/.exec(head)?.[1]
+  if (!id) return null
+  const status = /<status>([^<]*)<\/status>/.exec(head)?.[1]
+  if (status !== undefined) return { id, isStopped: status === 'killed' }
+  const close = text.indexOf('</summary>', summary)
+  if (close < 0) return null
+  const event = text.slice(close + '</summary>'.length).trimStart()
+  return MONITOR_ENDS.some(end => event.startsWith(`<event>${end}`)) ? { id, isStopped: false } : null
+}
+
+// The list without a task that ended. A subagent that was killed or stopped takes the shells and monitors it started along: the host ends
+// them with it and reports nothing for them. After any other end they run on.
+export const withoutTask = (tasks: RunningTask[], id: string, isStopped: boolean): RunningTask[] =>
+  tasks.filter(task => task.id !== id && !(isStopped && task.startedBy === id && (task.type === 'shell' || task.type === 'monitor')))
 
 // A description in fewer cells than this is no help, and an ellipsis alone says nothing: it goes whole.
 export const LABEL_MIN = 4

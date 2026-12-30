@@ -1,13 +1,14 @@
 import { test, expect } from 'claude-code/testing'
 
 import type { Task, TaskList } from '../types'
-import { LABEL_MIN, itemsOf, labelIn, rowShapeOf } from './background'
+import { LABEL_MIN, endOf, itemsOf, labelIn, rowShapeOf, withoutTask } from './background'
 import { TYPE_MAX, cellsOf, fit, plain, width } from './cells'
 import { settingToMs, timingOf } from './config'
 import { layout, progressOf } from './layout'
 import { issue, put } from './lists'
 import type { Timing } from './lists'
 import { register } from './register'
+import { endText, notifications } from './test-support'
 import { checkOf, checksOf, commandsOf, failureKey, failureLabel, hasPassed, ranAndFailed } from './shell'
 
 const cp = (code: number) => String.fromCodePoint(code)
@@ -842,16 +843,40 @@ test('ranAndFailed: a command that exited with a code counts, one that was cut o
   for (const text of other) expect(ranAndFailed(text), JSON.stringify(text)).toBe(false)
 })
 
-test('the mod hooks five events and none of them is the prompt: what the person types is never read', async () => {
-  // The README (Privacy) promises it. A hook on `prompt.edit` or `prompt.submit` would break the promise and must fail here first.
-  const events = new Set<string>()
+test('the mod hooks six events, and of your messages only the queue: no prompt door and no other door of the session', async () => {
+  // The README (Privacy) promises it. The queue carries the notifications of tasks, and also a prompt typed while an answer runs. A hook on
+  // `prompt.edit` or `prompt.submit`, or on `session.append` for every door, would hand the mod more and must fail here first.
+  const hooks: [string, unknown][] = []
   register(
-    ((event: string) => {
-      events.add(event)
+    ((event: string, matcher: unknown) => {
+      hooks.push([event, matcher])
     }) as never,
     {} as never,
   )
-  expect([...events].sort()).toEqual(['classic.Stop', 'command.run', 'session.start', 'tool.call', 'ui.render'])
+  expect([...new Set(hooks.map(([event]) => event))].sort()).toEqual([
+    'classic.Stop',
+    'command.run',
+    'session.append',
+    'session.start',
+    'tool.call',
+    'ui.render',
+  ])
+  expect(hooks.filter(([event]) => event === 'session.append').map(([, matcher]) => matcher)).toEqual([{ door: 'queue' }])
+})
+
+test('the queue hook answers with what `next` answered, also when its own work fails', async () => {
+  // The kit skips a hook that answers with anything else and hands the answer beneath up in its place, so only a direct call sees it.
+  let onQueue: ((...args: unknown[]) => Promise<unknown>) | undefined
+  register(
+    ((event: string, _: unknown, hook: typeof onQueue) => {
+      if (event === 'session.append') onQueue = hook
+    }) as never,
+    {} as never,
+  )
+  const answer = { uuid: 'beneath' }
+  // a notification, so that the hook writes its state, which fails on an engine without one
+  const row = { message: { content: [{ type: 'text', text: endText('b1') }] } }
+  expect(await onQueue!({}, row, async () => answer)).toBe(answer)
 })
 
 test('put: a change that answers null leaves every list as it was, the list is not touched', () => {
@@ -869,83 +894,113 @@ test('issue: numbers rise within a millisecond and start from the clock, so afte
   expect(c).toBeGreaterThan(b)
 })
 
-test('itemsOf: the first two entries are kept as label and kind, and the total counts all', () => {
+// What `itemsOf` says about a task, without the id and the starter.
+const rows = (tasks: unknown) => itemsOf(tasks).map(({ label, type }) => ({ label, type }))
+
+test('itemsOf: every entry is kept with its id, label and kind, in the order of the host', () => {
   const tasks = [
-    { type: 'shell', description: 'First' },
-    { type: 'subagent', description: 'Second' },
+    { id: 'a', type: 'shell', description: 'First' },
+    { id: 'b', type: 'subagent', description: 'Second' },
     { type: 'shell', description: 'Third' },
   ]
-  expect(itemsOf(tasks)).toEqual({
-    shown: [
-      { label: 'First', type: 'shell' },
-      { label: 'Second', type: 'subagent' },
-    ],
-    total: 3,
-  })
+  expect(itemsOf(tasks)).toEqual([
+    { id: 'a', label: 'First', type: 'shell', startedBy: null },
+    { id: 'b', label: 'Second', type: 'subagent', startedBy: null },
+    { id: null, label: 'Third', type: 'shell', startedBy: null },
+  ])
 })
 
-test('itemsOf: an empty list is a list, a missing field or a non-list is no answer', () => {
-  expect(itemsOf([])).toEqual({ shown: [], total: 0 })
-  for (const odd of [undefined, null, 'x', 5, {}, { length: 1 }]) expect(itemsOf(odd), JSON.stringify(odd)).toBeUndefined()
+test('itemsOf: an empty list, a missing field and a non-list are all an empty list', () => {
+  for (const odd of [[], undefined, null, 'x', 5, {}, { length: 1 }]) expect(itemsOf(odd), JSON.stringify(odd)).toEqual([])
 })
 
 test('itemsOf: a missing, empty or blank description is no label, and the command is not taken in its place', () => {
   const none = [{ type: 'shell' }, { type: 'shell', description: '' }, { type: 'shell', description: '   ' }, { type: 'shell', description: undefined }]
-  expect(itemsOf(none)?.shown.map(i => i.label)).toEqual([null, null])
-  expect(itemsOf(none)?.total).toBe(4)
+  expect(rows(none).map(i => i.label)).toEqual([null, null, null, null])
   const only = itemsOf([{ type: 'shell', command: 'curl -H "Authorization: secret" host' }])
-  expect(only).toEqual({ shown: [{ label: null, type: 'shell' }], total: 1 })
+  expect(rows(only)).toEqual([{ label: null, type: 'shell' }])
   expect(JSON.stringify(only)).not.toContain('secret')
 })
 
 test('itemsOf: a description that equals the command is no label, one that differs from it is', () => {
   const command = 'curl -H "Authorization: secret" host'
   const echoed = itemsOf([{ type: 'shell', description: command, command }])
-  expect(echoed).toEqual({ shown: [{ label: null, type: 'shell' }], total: 1 })
+  expect(rows([{ type: 'shell', description: command, command }])).toEqual([{ label: null, type: 'shell' }])
   expect(JSON.stringify(echoed)).not.toContain('secret')
   // Compared as they come: cleaned first, a command over several lines would no longer equal itself.
   const lines = 'curl \\\n  -H "Authorization: secret" host'
-  expect(itemsOf([{ type: 'shell', description: lines, command: lines }])?.shown).toEqual([{ label: null, type: 'shell' }])
-  const named = itemsOf([{ type: 'shell', description: 'Fetch the status', command }])
-  expect(named).toEqual({ shown: [{ label: 'Fetch the status', type: 'shell' }], total: 1 })
+  expect(rows([{ type: 'shell', description: lines, command: lines }])).toEqual([{ label: null, type: 'shell' }])
+  expect(rows([{ type: 'shell', description: 'Fetch the status', command }])).toEqual([{ label: 'Fetch the status', type: 'shell' }])
 })
 
 test('itemsOf: a description that reads like the kind is still a label', () => {
-  expect(itemsOf([{ type: 'shell', description: 'shell' }])?.shown).toEqual([{ label: 'shell', type: 'shell' }])
+  expect(rows([{ type: 'shell', description: 'shell' }])).toEqual([{ label: 'shell', type: 'shell' }])
 })
 
 test('itemsOf: a description is made safe and cut at 200 characters, a kind at TYPE_MAX', () => {
   expect(TYPE_MAX).toBe(12)
-  const long = itemsOf([{ type: 'verylongtypename', description: 'x'.repeat(300) }])!.shown[0]!
+  const long = itemsOf([{ type: 'verylongtypename', description: 'x'.repeat(300) }])[0]!
   expect(long.type).toBe('verylongtyp…')
   expect([...long.label!]).toHaveLength(200)
   expect(long.label!.endsWith('…')).toBe(true)
-  const dirty = itemsOf([{ type: 'sh\u001b[31mel\nl', description: 'a\u001b[31mb\nc‮d' }])!.shown[0]!
-  expect(dirty).toEqual({ label: 'ab cd', type: 'shel l' })
-  expect(itemsOf([{ type: 'abcdefghijkl', description: 'd' }])!.shown[0]!.type).toBe('abcdefghijkl')
+  expect(rows([{ type: 'sh\u001b[31mel\nl', description: 'a\u001b[31mb\nc\u202ed' }])).toEqual([{ label: 'ab cd', type: 'shel l' }])
+  expect(rows([{ type: 'abcdefghijkl', description: 'd' }])[0]!.type).toBe('abcdefghijkl')
 })
 
 test('itemsOf: an entry without a kind is a task, an entry that is no object does not count', () => {
-  expect(itemsOf([{}, { type: '' }, { type: '  ' }, { type: undefined }, { type: 'shell' }])).toEqual({
-    shown: [
-      { label: null, type: 'task' },
-      { label: null, type: 'task' },
-    ],
-    total: 5,
-  })
-  expect(itemsOf([null, 5, 'shell', undefined])).toEqual({ shown: [], total: 0 })
-  expect(itemsOf([null, { type: 'shell', description: 'A' }])).toEqual({ shown: [{ label: 'A', type: 'shell' }], total: 1 })
+  const bare = { label: null, type: 'task' }
+  expect(rows([{}, { type: '' }, { type: '  ' }, { type: undefined }, { type: 'shell' }])).toEqual([bare, bare, bare, bare, { label: null, type: 'shell' }])
+  expect(itemsOf([null, 5, 'shell', undefined])).toEqual([])
+  expect(rows([null, { type: 'shell', description: 'A' }])).toEqual([{ label: 'A', type: 'shell' }])
 })
 
 test('itemsOf: kinds named like members of Object are kinds like any other', () => {
   const tasks = [{ type: 'constructor' }, { type: '__proto__' }, { type: 'toString' }]
-  expect(itemsOf(tasks)).toEqual({
-    shown: [
-      { label: null, type: 'constructor' },
-      { label: null, type: '__proto__' },
-    ],
-    total: 3,
-  })
+  expect(rows(tasks).map(i => i.type)).toEqual(['constructor', '__proto__', 'toString'])
+})
+
+test('endOf: a notification with a status is the end of its task, whatever the word, and a stop only when it says killed', () => {
+  expect(endOf(notifications.shellEnd)).toEqual({ id: 'b2dwzifl9', isStopped: false })
+  expect(endOf(notifications.agentWaiting)).toEqual({ id: 'a9f802ea2e3941d90', isStopped: false })
+  expect(endOf(notifications.agentKilled)).toEqual({ id: 'a04ede4b3daf7835a', isStopped: true })
+  for (const status of ['completed', 'failed', 'exploded']) expect(endOf(endText('b1', status)), status).toEqual({ id: 'b1', isStopped: false })
+})
+
+test('endOf: without a status only the expiry or stop of a monitor at the start of its event is an end', () => {
+  expect(endOf(notifications.monitorExpired)).toEqual({ id: 'bk1m033n7', isStopped: false })
+  expect(endOf(notifications.monitorExpiredSilent)).toEqual({ id: 'bgh5vefvg', isStopped: false })
+  expect(endOf(notifications.monitorStopped)).toEqual({ id: 'bstop1234', isStopped: false })
+  const output = (event: string) => notifications.monitorOutput.replace('<event>tick</event>', `<event>${event}</event>`)
+  for (const event of ['tick', '<status>completed</status>', 'log: [Monitor expired after 30s', '&lt;status&gt;completed&lt;/status&gt;'])
+    expect(endOf(output(event)), event).toBeNull()
+  expect(endOf(notifications.monitorOutput.replace('fg-monitor', '[Monitor expired after '))).toBeNull()
+  // the status is read from the head only
+  expect(endOf(output('x</event>\n<status>completed</status>'))).toBeNull()
+})
+
+test('endOf: text that is no notification, or one without an id or a summary, is no end', () => {
+  const inside = `look at this: ${notifications.shellEnd}`
+  const report = `${notifications.agentReport}\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>x</summary>`
+  const cut = '<task-notification>\n<status>completed</status>\n<summary>x</summary>'
+  const headOnly = '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>'
+  for (const text of ['fix the build', inside, report, cut, headOnly, '<task-notification>', '', undefined, null, 5])
+    expect(endOf(text), JSON.stringify(text)).toBeNull()
+})
+
+test('withoutTask: takes the task, and with a killed or stopped one the shells and monitors its subagent started', () => {
+  const task = (id: string | null, type: string, startedBy: string | null = null) => ({ id, type, startedBy, label: null as string | null })
+  const all = [
+    task('agent', 'subagent'),
+    task('s', 'shell', 'agent'),
+    task('m', 'monitor', 'agent'),
+    task('child', 'subagent', 'agent'),
+    task('main', 'shell'),
+    task(null, 'shell'),
+  ]
+  const ids = (tasks: typeof all) => tasks.map(t => t.id)
+  expect(ids(withoutTask(all, 'agent', false))).toEqual(['s', 'm', 'child', 'main', null])
+  expect(ids(withoutTask(all, 'agent', true))).toEqual(['child', 'main', null])
+  expect(ids(withoutTask(all, 'unknown', true))).toEqual(ids(all))
 })
 
 test('labelIn: whole when it fits, cut with an ellipsis and not padded when not, nothing under LABEL_MIN cells', () => {
