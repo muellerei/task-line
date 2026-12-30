@@ -4,6 +4,10 @@ All notable changes to task-line are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
+Checked by hand in the terminal with Claude Code 2.1.358, not in the desktop app.
+
 ### Added
 
 - The row of a background task appears when the call that starts it is answered (`Bash`, `Agent`, `Monitor`, also from a subagent), not only when the answer ends, so it is there during a long answer and stays after Esc. A task that ends with the answer of its caller gets no row.
