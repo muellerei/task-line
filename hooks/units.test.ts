@@ -7,9 +7,10 @@ import { settingToMs, timingOf } from './config'
 import { layout, progressOf } from './layout'
 import { issue, put } from './lists'
 import type { Timing } from './lists'
+import { resultOf, verdictOf } from './output'
 import { register } from './register'
 import { endText, notifications } from './test-support'
-import { checkOf, checksOf, commandsOf, failureKey, failureLabel, hasPassed, ranAndFailed } from './shell'
+import { checkOf, checksOf, commandsOf, failureKey, failureLabel, hasPassed, ranAndFailed, readingOf } from './shell'
 
 const cp = (code: number) => String.fromCodePoint(code)
 
@@ -630,7 +631,33 @@ test('commandsOf: words as a shell reads them, a separator outside quotes ends a
     ['echo ""', [['echo', '']]],
     ['"pytest"', [['pytest']]],
     ['p"yt"est', [['pytest']]],
-    ['npm test 2>&1 | tail -5', [['npm', 'test', '2>'], ['1'], ['tail', '-5']]],
+    [
+      'npm test 2>&1 | tail -5',
+      [
+        ['npm', 'test'],
+        ['tail', '-5'],
+      ],
+    ],
+    // a redirection and what it names are no words, and end no command
+    ['make 2>&1', [['make']]],
+    ['make > log', [['make']]],
+    ['make >> log 2>/dev/null', [['make']]],
+    ['pytest &> log', [['pytest']]],
+    ['pytest < in', [['pytest']]],
+    ['pytest >| log', [['pytest']]],
+    ['pytest > "a b" -x', [['pytest', '-x']]],
+    ['pytest >\nls', [['pytest'], ['ls']]],
+    ['cat <<< word', [['cat']]],
+    ['echo a2>log', [['echo', 'a2']]],
+    ['echo 2 > log', [['echo', '2']]],
+    // what runs inside a process substitution is a command
+    [
+      'tee >(npm test)',
+      [
+        ['tee', '>'],
+        ['npm', 'test'],
+      ],
+    ],
     // a here document is no command
     ['cat <<EOF\npytest\nEOF\nnpm test', [['cat'], ['npm', 'test']]],
     ["cat <<'EOF'\npytest\nEOF", [['cat']]],
@@ -1020,4 +1047,187 @@ test('rowShapeOf: the description gives way first, then the kind to one cell, +N
   expect(rowShapeOf(item, 0, 11)).toEqual({ label: null, type: 'shell', kindInPlace: false })
   expect(rowShapeOf(item, 0, 5)).toEqual({ label: null, type: '…', kindInPlace: false })
   expect(rowShapeOf({ label: null, type: 'shell' }, 0, 100)).toEqual({ label: null, type: 'shell', kindInPlace: true })
+})
+
+// Lines of real tools in which a run failed, one or more for every form the mod knows.
+const FAILED_OUTPUT = [
+  '7 failed, 79 passed in 0.20s',
+  '1 failed in 0.12s',
+  '      Tests  1 failed | 56 passed (57)',
+  'FAILED | 0 passed | 1 failed (2ms)',
+  '47 cases: 46 passed, 1 failed, 0 skipped',
+  '  1 failing',
+  ' 2 fail',
+  '1 error in 0.12s',
+  '2 passed, 1 error in 0.12s',
+  'FAIL',
+  'FAIL\tx/y\t0.2s',
+  '--- FAIL: TestA (0.01s)',
+  ' FAIL  src/a.test.ts > b',
+  '\u001b[31mFAIL\u001b[39m src/a.test.ts',
+  'FAILED tests/a.py::b',
+  'FAILED (errors=2)',
+  '(fail) a [1ms]',
+  'ℹ fail 1',
+  'test result: FAILED. 8 passed',
+  'error[E0425]: x',
+  'error: could not compile `a`',
+  'test result: ok. 1 passed; 0 failed\nerror: 1 target failed:\n    `--lib`',
+  'error: test failed, to rerun pass `--lib`',
+  'error: Type checking failed.',
+  'src/a.ts(1,2): error TS2322: x',
+  'a/b.go:87:23: undefined: x',
+  'vet: a.go: x',
+  '✘ Found 1 error:',
+  'Found 1 error.',
+  'Found 2 errors (1 fixed, 1 remaining).',
+  'Found 2 problems\nChecked 1 file',
+  '✘ Validation failed',
+  '✖ 1 problem (1 error, 0 warnings)',
+  '1 error, 0 warnings, 0 informations',
+  'make: *** [test] Error 1',
+  'make[2]: *** [all] Error 2',
+  'npm error code ENOENT',
+  '[ELIFECYCLE] Command failed with exit code 1.',
+  'claude plugin test: /x: no hooks module to load; there is no hooks/hooks.json naming one',
+  '[warn] Code style issues found in the above file. Run Prettier with --write to fix.',
+  'Error occurred when checking code style in the above file.',
+  '✖ failing tests:',
+  'error: script "build" exited with code 1',
+  'error Command failed with exit code 1.',
+  '  × Some errors were emitted while running checks.',
+  '  1 failed\n    f.spec.js:1:49 › x ──────\n  1 passed (520ms)',
+  '  1 failed',
+  'Error: No tests found',
+  'error: Could not resolve: "./missing"',
+  'NO TESTS RAN',
+  '\t Executed 1 test, with 1 failure (0 unexpected) in 0.078 (0.079) seconds\n✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.',
+  '✘ Test run with 1 test in 0 suites failed after 0.001 seconds with 1 issue.',
+  "/x/Sources/L/L.swift:1:28: error: cannot convert return expression of type 'String' to return type 'Int'",
+  'error: fatalError',
+  '2 examples, 1 failure',
+  '0 examples, 0 failures, 1 error occurred outside of examples',
+  'Failed examples:',
+  './a.go:3:23: cannot use "x" (untyped string constant) as int value in return statement (compile)',
+  'a.go:5:6: func a is unused (U1000)',
+  // the line above the tests that passed
+  ' Test Files  1 failed | 1 passed (2)\n      Tests  1 passed (1)\n   Start at  22:37:36',
+  'Test Suites: 1 failed, 1 passed, 2 total\nTests:       1 passed, 1 total',
+  'FAIL Required test coverage of 100% not reached. Total coverage: 75.00%\n1 passed in 0.02s',
+]
+// Lines that say a run passed: each one, printed after a failure, is the last result.
+const PASSED_OUTPUT = [
+  '4 passed in 0.1s',
+  '  1 passing (1ms)',
+  'ok  \tx/y\t0.2s',
+  'OK',
+  'OK (skipped=1)',
+  ' 0 fail',
+  'ℹ fail 0',
+  '# fail 0',
+  'test result: ok. 0 passed; 0 failed',
+  '    Finished `dev` profile',
+  'All checks passed!',
+  'Found 2 errors (2 fixed, 0 remaining).',
+  'Success: no issues found in 1 source file',
+  '0 errors, 0 warnings, 0 informations',
+  '✔ Validation passed',
+  ' Test Files  1 passed (1)\n      Tests  99 passed (99)',
+  'All matched files use Prettier code style!',
+  'Checked 1 file in 3ms. No fixes applied.',
+  '\t Executed 1 test, with 0 failures (0 unexpected) in 0.002 (0.003) seconds',
+  '✔ Test run with 1 test in 0 suites passed after 0.001 seconds.',
+  'Build complete! (0.12s)',
+  '1 example, 0 failures',
+  'Done in 0.03s.',
+  'Running 3 tests using 1 worker\n  3 passed (1.2s)',
+]
+// Text that only looks like a failure.
+const NO_FAILURE = [
+  '',
+  undefined,
+  3,
+  '31 cases: 31 passed, 0 failed, 0 skipped, 19 expected to fail in 2s',
+  '1 passed, 1 xfailed in 1s',
+  'Error: no config',
+  '\tFail   // it did not arrive',
+  'failed=""',
+  'runs=40 failed=0',
+  '3 chunks failed to load',
+  'upload: 2 failed, retrying',
+  '✖ 3 problems (0 errors, 3 warnings)',
+  'config_test.go:226: x',
+  // of a very long output only the start arrives
+  '<persisted-output>\n1 failed in 0.1s',
+]
+
+test('resultOf: every form of a failed run is told, the last result counts, look-alikes tell nothing', () => {
+  for (const text of FAILED_OUTPUT) expect(resultOf(text), JSON.stringify(text)).toBe('failed')
+  for (const end of PASSED_OUTPUT) expect(resultOf(`1 failed, 3 passed in 0.1s\n${end}`), JSON.stringify(end)).toBe('passed')
+  for (const text of NO_FAILURE) expect(resultOf(text), JSON.stringify(text)).not.toBe('failed')
+  // no result line at all is not the same as a pass
+  expect(resultOf('')).toBeNull()
+  expect(resultOf('<persisted-output>\n4 passed')).toBeNull()
+})
+
+// Whether the output of a passing exit code is read: it is, when a failure printed by it makes the verdict.
+const isRead = (command: string) => verdictOf({ command, isError: false, hidden: undefined, text: '1 failed in 0.1s' }) === 'failed'
+
+test('verdictOf: the text is read only where another command can hide the exit code of a check', () => {
+  const read = ['pytest | tail', 'pytest; date', 'pytest || true', 'pytest 2>&1 | tail', 'pytest | tail; go vet ./...', 'pytest; pytest', 'pytest &']
+  const unread = ['pytest', 'cd app && pytest', 'pytest 2>&1', 'pytest &> log', 'pytest > log', 'pytest < in', 'pytest >&2', 'echo a >(cat) && pytest']
+  for (const command of read) expect(isRead(command), command).toBe(true)
+  for (const command of unread) expect(isRead(command), command).toBe(false)
+})
+
+test('resultOf: a new run of Playwright is not read as the rest of the run before it', () => {
+  expect(resultOf('  1 failed\n    f.spec.js:1:49 › x\nRunning 1 test using 1 worker\n  1 passed (270ms)')).toBe('passed')
+})
+
+test('resultOf: a pattern made to cost time is read in time', () => {
+  const lines = [
+    '1 failed '.repeat(3400),
+    '1 failed' + ' '.repeat(30000) + 'x',
+    '1 examples, ' + '1'.repeat(30000),
+    '1 examples, ' + '1 '.repeat(15000),
+    'Found 1 error ' + '0 remaining '.repeat(2500),
+    'Found 1 errors ('.repeat(1900),
+    '.go:1:1: '.repeat(3300),
+    'a.go:1:1: ' + '('.repeat(30000),
+    '.swift:1:'.repeat(3300),
+    '\u001b['.repeat(15000),
+    '\u001b[' + '1;'.repeat(15000),
+    'passed ('.repeat(3700),
+    ' passed (' + '1.'.repeat(15000),
+    'Done in ' + '1'.repeat(30000),
+    '\n'.repeat(30000),
+  ]
+  for (const text of lines) {
+    const started = Date.now()
+    resultOf(text)
+    resultOf(`  1 failed\n${text}`)
+    expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(500)
+  }
+})
+
+test('readingOf: a command line made to cost time is read in time', () => {
+  const lines = [
+    'a '.repeat(15000),
+    'a;'.repeat(15000),
+    'a&'.repeat(15000),
+    '1>'.repeat(15000),
+    '1'.repeat(30000) + '>x',
+    '>'.repeat(30000),
+    'npx '.repeat(7500),
+    'A=1 '.repeat(7500) + 'pytest',
+    'pytest;' + 'sed -' + 'a'.repeat(30000) + ';pytest',
+    'node ' + '--import x '.repeat(2700),
+    'python3 ' + '-u '.repeat(10000) + '-m pytest',
+    'npm ' + '--x '.repeat(7500),
+  ]
+  for (const line of lines) {
+    const started = Date.now()
+    readingOf(line)
+    expect(Date.now() - started, line.slice(0, 20)).toBeLessThan(500)
+  }
 })

@@ -76,7 +76,7 @@ Or from a shell: `claude plugin marketplace add muellerei/task-line`, then `clau
 
 ## Requirements
 
-- **Claude Code 2.1.287 or later.** Mods are on by default from that version (an administrator can switch them off). Tested with 2.1.327.
+- **Claude Code 2.1.287 or later.** Mods are on by default from that version (an administrator can switch them off). Tested with 2.1.327. The report of Claude Code about a failure that an exit code of 0 hides was seen from 2.1.334 on (measured with 2.1.354, 2.1.357 and 2.1.358, not with 2.1.327): before that only the output tells it.
 - **For a background row that goes as soon as its task ends: Claude Code that reports the end on its message queue.** Measured with 2.1.314, 2.1.327 and 2.1.358. The minimum version 2.1.287 reports nothing there: a row goes when the answer ends, also the row of a task that finished long before. The list at the end of an answer (`background_tasks` of the `Stop` input) comes with every supported version (measured with 2.1.287, 2.1.314, 2.1.327 and 2.1.358).
 - **A todo list that Claude keeps.** The mod only shows lists Claude already writes and creates none itself, on purpose: a model does not use a substitute tool unless told to. Without a list the line stays empty.
 
@@ -110,13 +110,13 @@ A value outside the allowed range is set to the nearest allowed one. If `joinSec
 Three things to say to Claude, each shows one state of the line:
 
 1. "Make a todo list with three tasks for this change and start the first one." The line shows the task in progress, `0/3`, and the bar grows as tasks are finished.
-2. "Run `npm test` in a folder that has no `package.json`, as the only command." The newest list turns red and names the check (`npm test failed`). A command that ends with `echo` or `|| true` exits with 0 and does not count.
+2. "Run `npm test` in a folder that has no `package.json`, as the only command." The newest list turns red and names the check (`npm test failed`). A command that ends with `echo` or `|| true` exits with 0, and then only a failure that the output still shows counts.
 3. "Ask me a question with the question tool." The line turns yellow with `needs you` above the dialog.
 
 ## Troubleshooting
 
 - **No line.** Ask Claude to "make a todo list with three tasks": if it answers that it has no todo tool, there is nothing for the line to read (see [Requirements](#requirements)). If it does have the tool, the usual reason is that Claude keeps no list for the work at hand: the line shows only the list Claude writes, it moves only when Claude changes a task's status, and the lists and the red of a failed check ignore what a subagent does. A short question or a single step makes no list. Ask for one at the start, or tell Claude in your `CLAUDE.md` to keep a todo list for work with several steps. Mods need Claude Code 2.1.287 or later. Run `/reload-plugins`, then `claude plugin validate` on the plugin folder. A finished list goes away after the time `lingerSeconds` sets, a list you closed with `×` comes back with the next change to it, and `/task-line` may have hidden the line (it says `Task line hidden.` or `Task line shown.`).
-- **No red after a failed command.** Only a check that ran and exited with a code other than 0 counts, a finished list is never red, and a command refused by you or by a hook is no failure.
+- **No red after a failed command.** Only a check counts. Where another command follows it in the line, as in `npm test | tail`, the failure has to be reported by Claude Code or show in the output. A finished list is never red, and a command refused by you or by a hook is no failure.
 - **Only one list above a question.** Claude Code refuses a larger tree around the dialog, so the newest list is shown there.
 - **The bar wraps or looks cut.** Report the width of the window and whether it is the terminal or the desktop app.
 
@@ -145,7 +145,7 @@ Calls that were refused and calls that failed are ignored. Calls from subagents 
 
 Claude Code leaves its task tools out on newer models because they keep track of multi-step work without a written checklist (Claude Code's documentation, [Task tool availability](https://code.claude.com/docs/en/tools-reference#task-tool-availability)). With `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` Claude keeps the list with `TaskCreate` and `TaskUpdate`, and `TodoWrite` only with `CLAUDE_CODE_ENABLE_TASKS=0`. A `work_state_write` tool can come with instructions that make Claude keep its lists there instead of with the built-in tools, and the line reads those lists too.
 
-**Where the data comes from.** The tasks are the todo list Claude Code itself keeps for the work (its own todo tools, the task list of the desktop app, or a `work_state_write` to-do list tool), and the mod reads them as Claude writes them. The count and the percent are finished tasks over all tasks of that list, so the bar is only as good as Claude's list: it is no estimate of time or effort. A red line comes from a test or build command Claude ran that exited with an error code (which commands count is under [Failing checks](#failing-checks)), a yellow one from a question Claude asked you. The mod runs no commands and reads no files itself (see [Privacy](#privacy)).
+**Where the data comes from.** The tasks are the todo list Claude Code itself keeps for the work (its own todo tools, the task list of the desktop app, or a `work_state_write` to-do list tool), and the mod reads them as Claude writes them. The count and the percent are finished tasks over all tasks of that list, so the bar is only as good as Claude's list: it is no estimate of time or effort. A red line comes from a test or build command Claude ran that exited with an error code or, where that code can hide a failure, from what Claude Code reports and what the output says (which commands count is under [Failing checks](#failing-checks)), a yellow one from a question Claude asked you. The mod runs no commands and reads no files itself (see [Privacy](#privacy)).
 
 ## Failing checks
 
@@ -157,20 +157,28 @@ A failing test or build command turns the newest list red (a list that is alread
 | `just`, `task` | `test`, `build`, `check` or `lint` |
 | `deno` | `test`, `check` or `lint` |
 | `make`, `gradle`, `gradlew` | the target `test`, `build` or `check` among the options (`make -C build test`), or no target at all (`make -j 4`); `make deploy`, `make -C build install` and `./gradlew bootRun` are no checks |
-| `pytest` (also `python -m pytest`), `jest`, `vitest`, `mocha`, `tsc`, `eslint`, `ruff`, `mypy`, `pyright`, `rspec`, `phpunit`, `claude plugin test`/`validate` | any call |
+| `pytest`, `jest`, `vitest`, `mocha`, `tsc`, `eslint`, `ruff`, `mypy`, `pyright`, `rspec`, `phpunit`, `staticcheck`, `claude plugin test`/`validate` | any call |
+| `python`, `python3` | `-m pytest`, `-m unittest`, `-m mypy` or `-m ruff` |
+| `node` | `--test` |
+| `prettier` | `--check` or `-c` |
+| `biome` | `check`, `ci` or `lint` |
+| `playwright` | `test` |
+| `swift` | `test` or `build` |
 | `cargo` | `test`, `build`, `check` or `clippy` |
 | `go` | `test`, `build` or `vet` |
 | `mvn`, `mvnw` | the goal `test`, `package` or `verify`, also after other goals (`mvn clean verify`); `mvn clean` is no check |
 | `dotnet` | `test` or `build` |
 
 - A check has to be the command that starts, read as a shell reads a line: `cd app && npm test` counts, `echo "run cargo test"` does not. How the line is read is in [How a command is read](docs/failing-checks.md).
-- Options between the program and its subcommand are skipped (`npm --prefix app test` counts), and so is what comes before the program (`sudo`, `uv run`, `FOO=1`).
+- Options between the program and its subcommand are skipped (`npm --prefix app test` counts), and so is what comes before the program (`sudo`, `uv run`, `FOO=1`). A redirection such as `2>&1` or `> log` is no part of the command.
+- A tool that a package manager starts counts under its own name: `pnpm exec vitest`, `yarn eslint`, `bunx tsc`, `npx --no-install playwright test` and `go tool staticcheck`.
 - Any other failing command (a `grep` with no match for one) never counts, and neither does a command run by a subagent.
 - A command that you interrupted, that ran into its timeout or that was started in the background does not count either, and neither turns the line red nor clears it.
-- A line that runs several checks (`npm run build && npm test`) fails as `check failed`: the exit code is one for the whole line, so the line cannot tell which of them failed.
-- A check in front of a pipe or `|| true` (`npm test | tail -5`) is not seen: the line gets the exit code the shell reports for the whole line (the last command of a pipe, unless `pipefail` is set), so a line that exits with 0 takes a red one away.
+- A line that runs several checks (`npm run build && npm test`) fails as `check failed`: the line cannot tell which of them failed.
+- A check that is not the only one or not the last command (`npm test | tail -5`, `pytest; date`, `npm test || true`) can fail behind an exit code of 0. Then the red comes from Claude Code, which reports such a failure in the result, and otherwise from the last line of the output that tells a result. An output that no longer shows the failure is not recognised, for example when `tail` cuts off the summary of `node --test`. A line that fails first and passes later can turn red, when Claude Code reports the first failure and no file changed in between. [How a command is read](docs/failing-checks.md) has the details.
+- When such a line ends with an error and the output says that its only check passed, something else failed: no red, and a red of that check goes.
 - The line does not understand a `#` comment and reads a `<<` inside quotes as a here document, which only changes what it shows. Examples in [How a command is read](docs/failing-checks.md).
-- The line goes back when the same check passes again (other arguments are fine), when a line that exited with 0 ran all the checks of the failure, or when the list changes: a task moves on, a task is added or one is removed.
+- The line goes back when the same check passes again (other arguments are fine), when a line that passed ran all the checks of the failure, or when the list changes: a task moves on, a task is added or one is removed.
 - A question to you (yellow) wins over a failed check.
 
 ## Behavior and limits
@@ -197,13 +205,14 @@ A test fails when a hook on another event, or on another door of the session, is
 - It receives the whole input of the host's `Stop` event, which includes Claude's last message and the path of the transcript. It reads only whether `background_tasks` is a list and, of each entry, the `id`, the `type`, the `description` and the `command`. The `command` is only compared with the `description`, never kept or shown: when the two are equal, the description counts as missing. The last message and the rest of the input are not read and not kept. Of every running task it keeps the id, the description and the kind, and the id of the subagent that started it.
 - It reads and writes no files and makes no network calls itself. It does not read Claude's memory, the chat history, summaries or your files. The texts of the message queue described below are handed to it as they arrive.
 - It sees the inputs of tool calls Claude makes, and of a result only what it needs:
-  - of a `Bash` result the error flag, whether the text starts with `Exit code` and a number (and is not an interrupt or a timeout), the id of a background task it started and whether that task ends with the answer of its caller (`backgroundEndsWithFinalResponse`)
+  - of a `Bash` result the error flag, whether the text starts with `Exit code` and a number (and is not an interrupt or a timeout), the field `hiddenRunFailure`, the id of a background task it started and whether that task ends with the answer of its caller (`backgroundEndsWithFinalResponse`)
   - of an `Agent` result the status and the id of the subagent
   - of a `Monitor` result the id of the task and whether it ends with the answer of its caller (`endsWithFinalResponse`)
   - of a `TaskStop` result the `task_id`, not the `command` in it
   - of a `TaskCreate` result the id of the new task
   - of a `TaskUpdate` result whether it succeeded
   - of every result whether the call was refused or failed
+- Where a command is a check and another command can hide its exit code, the mod reads the output of the call, looks for the last line that tells a result, and keeps nothing of it. The output of other commands is not read.
 - Of the input of `Bash`, `Agent` and `Monitor` it reads the `description` for the row, and of `Bash` the `command`. The `prompt` of `Agent` and the `command` of `Monitor` come with the call and are not read or kept for the rows.
 - It hooks the tool calls Claude makes, the end of an answer (`Stop`), the start of a session, the command `/task-line` (whose arguments it does not read), the drawing of the line, and one door of the session: the message queue. It hooks no event of your prompt.
 - The message queue carries the notifications about ended tasks and also other texts: a prompt you type while Claude is answering arrives there, and in a headless run (`claude -p`) the prompt itself does (both measured with Claude Code 2.1.358), as does the report of a subagent. The mod checks how each text begins. Only of a task notification it reads on: the id and the status, and without a status whether the output of a monitor begins with the host's words for an expired or stopped one. Nothing of these texts is kept, and nothing follows from them except that rows go. A text you type that looks exactly like a notification and names a running task takes its row away until the answer ends.

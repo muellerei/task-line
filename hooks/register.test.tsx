@@ -281,7 +281,7 @@ const CHECKS: [string, string][] = [
   ['npm run typecheck', 'npm run typecheck'],
   ['pytest -x tests/', 'pytest'],
   ['python3 -m pytest', 'python3 -m pytest'],
-  ['npx vitest run', 'npx vitest'],
+  ['npx vitest run', 'vitest'],
   ['jest --ci', 'jest'],
   ['tsc --noEmit', 'tsc'],
   ['eslint src', 'eslint'],
@@ -303,9 +303,63 @@ const CHECKS: [string, string][] = [
   ['./gradlew --no-daemon', 'gradlew'],
   ['make test', 'make test'],
   ['claude plugin validate .', 'claude plugin validate'],
+  ['python3 -m unittest -v', 'python3 -m unittest'],
+  ['python3 -m mypy pkg', 'python3 -m mypy'],
+  ['python -m ruff check', 'python -m ruff'],
+  ['python3 -u -B -m pytest', 'python3 -m pytest'],
+  ['node --test', 'node --test'],
+  ['node --import tsx --test test/', 'node --test'],
+  ['prettier --check .', 'prettier --check'],
+  ['prettier . -c', 'prettier --check'],
+  ['staticcheck ./...', 'staticcheck'],
+  ['swift test', 'swift test'],
+  ['swift build', 'swift build'],
+  ['biome check .', 'biome check'],
+  ['biome ci', 'biome ci'],
+  ['biome lint src', 'biome lint'],
+  ['playwright test', 'playwright test'],
+  ['pnpm vitest run', 'vitest'],
+  ['pnpm -s exec vitest', 'vitest'],
+  ['pnpm --filter web exec vitest', 'vitest'],
+  ['pnpm dlx prettier --check .', 'prettier --check'],
+  ['npm exec vitest', 'vitest'],
+  ['npm exec -- eslint .', 'eslint'],
+  ['npm x jest', 'jest'],
+  ['yarn eslint src', 'eslint'],
+  ['bunx vitest', 'vitest'],
+  ['bun x tsc', 'tsc'],
+  ['npx --no-install playwright test', 'playwright test'],
+  ['npx -p typescript@5 tsc -p .', 'tsc'],
+  ['npx @biomejs/biome lint', 'biome lint'],
+  ['go tool staticcheck ./...', 'staticcheck'],
+  ['make 2>&1', 'make'],
+  ['make > log', 'make'],
 ]
 
-const NOT_CHECKS = ['git status', 'cat tasks.md', 'taskset -c 0 ls', 'just dance', 'task list', 'go run main.go', 'cargo run', 'ls -la', 'grep -rn needle src']
+const NOT_CHECKS = [
+  'git status',
+  'cat tasks.md',
+  'taskset -c 0 ls',
+  'just dance',
+  'task list',
+  'go run main.go',
+  'cargo run',
+  'ls -la',
+  'grep -rn needle src',
+  'node server.js',
+  'node server.js --test',
+  'prettier --write .',
+  'swift run',
+  'biome format',
+  'python3 -m http.server',
+  'pnpm exec cowsay vitest',
+  'pnpm add -D vitest',
+  'npm view jest',
+  'playwright install',
+  'go tool pprof cpu.out',
+  'go run staticcheck',
+  'make deploy > test',
+]
 
 test('every command of the table is a check named as expected, and the other commands are none', async ($, on) => {
   mock.clock(on)
@@ -1269,3 +1323,167 @@ for (const [way, end] of Object.entries(endings)) {
     expect(await rowTexts(band)).toEqual(left)
   })
 }
+
+// A line whose exit code of 0 hides a failure, as behind a pipe: the host answers without the error flag (measured, Claude Code 2.1.358).
+const marked = (mark: unknown, text = 'ok') => ({ result: { hiddenRunFailure: mark }, text })
+const printed = (text: string) => ({ result: {}, text })
+
+// The band with an open list, and `run`, whose second argument is what the tool answers.
+const checkSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0]) => {
+  mock.clock(on)
+  engine(on)
+  answering(on, e => e.answer ?? { result: {}, text: 'ok' })
+  const band = await mountBand($, 'terminal')
+  await call($, { tool: 'TodoWrite', todos: [todo('Write tests', 'in_progress'), todo('Ship it', 'pending')] })
+  expect(await has(band, '0/2')).toBe(true)
+  const run = (command: string, answer: object = printed('ok'), extra: object = {}) => call($, { tool: 'Bash', command, answer, ...extra })
+  return { band, run }
+}
+
+for (const mark of ['tests', 'other']) {
+  test(`a run the host marks with ${mark} turns the open list red and names the check`, async ($, on) => {
+    const { band, run } = await checkSetup($, on)
+    await run('pytest | tail -5', marked(mark))
+    expect(await has(band, 'pytest failed')).toBe(true)
+  })
+}
+
+test('a marked run does not take the red of its check away, an unmarked run with exit code 0 does', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('pytest', { result: {}, ...failedRun })
+  await run('pytest | tail -5', marked('tests'))
+  expect(await has(band, 'pytest failed')).toBe(true)
+  await run('pytest | tail -5')
+  expect(await has(band, '✕')).toBe(false)
+})
+
+test('a marked line with two checks says check failed, and one of them passing alone keeps the red', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('npm run build && npm test | tail -5', marked('tests'))
+  expect(await has(band, 'check failed')).toBe(true)
+  await run('npm test')
+  expect(await has(band, 'check failed')).toBe(true)
+})
+
+test('a mark changes nothing without a check, from a subagent, for a background start, or with a value the mod does not know', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('cat old.log | tail -5', marked('tests'))
+  await run('pytest | tail -5', marked('tests'), { agentId: 'a1' })
+  await run('pytest | tail -5', marked('tests'), { run_in_background: true })
+  await run('pytest | tail -5', { text: 'ok', result: { hiddenRunFailure: 'tests', backgroundTaskId: 'b1' } })
+  for (const odd of [1, true, '', 'Tests']) await run('pytest | tail -5', marked(odd))
+  expect(await has(band, '✕')).toBe(false)
+  expect(await has(band, '0/2')).toBe(true)
+})
+
+test('without a mark the last result in the output decides: red for a failure, and a pass takes it away', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('pytest | tail -5', printed('1 failed, 3 passed in 0.1s'))
+  expect(await has(band, 'pytest failed')).toBe(true)
+  await run('pytest | tail -5', printed('4 passed in 0.1s'))
+  expect(await has(band, '✕')).toBe(false)
+  await run('pytest -x | tail -5; pytest | tail -5', printed('1 failed in 0.1s\n4 passed in 0.1s'))
+  expect(await has(band, '✕')).toBe(false)
+})
+
+test('a mark stays a failure when the text ends with a pass', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('pytest | tail -5', marked('tests', '4 passed in 0.1s'))
+  expect(await has(band, 'pytest failed')).toBe(true)
+})
+
+test('of a very long output, of which only the start arrives, nothing is read', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('pytest | tail -5000', printed('<persisted-output>\n1 failed in 0.1s'))
+  expect(await has(band, '✕')).toBe(false)
+  expect(await has(band, '0/2')).toBe(true)
+})
+
+test('the text changes nothing without a check, from a subagent or for a background start', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  const failure = '1 failed in 0.1s'
+  await run('cat old.log', printed(failure))
+  await run('pytest | tail -5', printed(failure), { agentId: 'a1' })
+  await run('pytest | tail -5', printed(failure), { run_in_background: true })
+  await run('pytest | tail -5', { text: failure, result: { backgroundTaskId: 'b1' } })
+  expect(await has(band, '✕')).toBe(false)
+  expect(await has(band, '0/2')).toBe(true)
+})
+
+test('a line that ends with its only check answers for itself: a failure in its output is not read', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('cd app && pytest', printed('1 failed in 0.1s'))
+  expect(await has(band, '✕')).toBe(false)
+  expect(await has(band, '0/2')).toBe(true)
+})
+
+const twoRuns = (between: string) => `pytest | tail -1; ${between} pytest | tail -1`
+const FAILED_THEN_PASSED = '1 failed in 0.1s\n4 passed in 0.1s'
+const PASSED_THEN_FAILED = '4 passed in 0.1s\n1 failed in 0.1s'
+
+test('checks that run side by side have no order: any failure counts', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run(twoRuns(''), printed(FAILED_THEN_PASSED))
+  expect(await has(band, '✕')).toBe(false)
+  await run('(pytest a | tail -1) & (pytest b | tail -1) & wait', printed(FAILED_THEN_PASSED))
+  expect(await has(band, 'pytest failed')).toBe(true)
+})
+
+test('after a change to the files the last run counts, also against the mark of the host', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('pytest', { result: {}, ...failedRun })
+  const changes = [
+    'cp a.py b.py;',
+    'mv a.py b.py;',
+    'patch -p1 < fix.diff;',
+    "sed -i '' s/a/b/ x.py;",
+    'sed --in-place s/a/b/ x.py;',
+    'python fix.py;',
+    'python3 fix.py;',
+    'FOO=1 node fix.js;',
+    './bin/perl fix.pl;',
+    'ruby fix.rb;',
+    ...['checkout', 'restore', 'reset', 'stash', 'apply', 'revert', 'switch'].map(word => `git ${word} x;`),
+  ]
+  for (const change of changes) {
+    await run(twoRuns(change), marked('tests', FAILED_THEN_PASSED))
+    expect(await has(band, '✕'), change).toBe(false)
+    await run(twoRuns(change), marked('tests', PASSED_THEN_FAILED))
+    expect(await has(band, 'pytest failed'), change).toBe(true)
+  }
+})
+
+test('a command that changes no file between two runs leaves the mark of the host standing', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  for (const between of ['sed -n 1p x.py;', 'echo again;', 'git status;', 'python3 -m pytest --version;']) {
+    await run(twoRuns(between), marked('tests', FAILED_THEN_PASSED))
+    expect(await has(band, '✕'), between).toBe(true)
+    await run('pytest')
+  }
+  // a change after the last run says nothing about the two of them
+  await run(`${twoRuns('')}; cp a.py b.py`, marked('tests', FAILED_THEN_PASSED))
+  expect(await has(band, 'pytest failed')).toBe(true)
+})
+
+test('after a check passed, an exit code of another command is no red and takes the red of the check away', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  const broken = (text: string) => ({ result: {}, isError: true, text: `Exit code 1\n${text}` })
+  await run('npm test', broken('boom'))
+  expect(await has(band, 'npm test failed')).toBe(true)
+  await run('npm test && ./deploy', broken('4 passed in 0.1s\nboom'))
+  expect(await has(band, '✕')).toBe(false)
+  await run('npm test && ./deploy', broken('1 failed in 0.1s'))
+  expect(await has(band, 'npm test failed')).toBe(true)
+  await run('npm test')
+  await run('npm test && ./deploy', broken('boom'))
+  expect(await has(band, 'npm test failed')).toBe(true)
+  await run('npm test')
+  await run('cd app && npm test', broken('4 passed in 0.1s'))
+  expect(await has(band, 'npm test failed')).toBe(true)
+})
+
+test('with two checks in a line a pass in the output does not say which of them an exit code belongs to', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('npm test && npm run build', { result: {}, isError: true, text: 'Exit code 1\n4 passed in 0.1s\nerror during build' })
+  expect(await has(band, 'check failed')).toBe(true)
+})

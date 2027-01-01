@@ -9,6 +9,7 @@ import { BUILTIN, closeTasks, issue, put, statusOf, withStatus, writeTask } from
 import type { Timing } from './lists'
 import { DEFAULT_COLUMNS, PERCENT_WIDTH, layout, progressOf, rowOf } from './layout'
 import type { Row } from './layout'
+import { verdictOf } from './output'
 import { checksOf, failureKey, hasPassed, ranAndFailed } from './shell'
 
 const lists = atom({ plugin: 'task-line', key: 'lists' } as const, [] as TaskList[])
@@ -152,7 +153,7 @@ type UpdatedResult = { result?: { success?: unknown } }
 type CallInput = { agentId?: string; description?: unknown }
 // A task that ends with the final answer of its caller (`...EndsWithFinalResponse`) gets no row: the host kills it then, says nothing and
 // leaves it out of the next stop.
-type BashResult = { result?: { backgroundTaskId?: unknown; backgroundEndsWithFinalResponse?: unknown } }
+type BashResult = { result?: { backgroundTaskId?: unknown; backgroundEndsWithFinalResponse?: unknown; hiddenRunFailure?: unknown } }
 type TaskStopResult = { result?: { task_id?: unknown } }
 type AgentResult = { result?: { status?: unknown; agentId?: unknown } }
 type MonitorResult = { result?: { taskId?: unknown; endsWithFinalResponse?: unknown } }
@@ -406,10 +407,11 @@ export const register: Register = (on, options) => {
   })
 
   // A check that fails turns the line red; the same check passing again turns it back. Other commands never count. A result with the
-  // error flag is a failure only when the command ran: its text then starts with `Exit code N`. A call that a hook blocked or the
+  // error flag is a run only when the command ran: its text then starts with `Exit code N`. A call that a hook blocked or the
   // person refused also comes with the error flag (measured), but with another text. An interrupt or a timeout comes with
   // `Exit code 137` or `143` and one more line, which `ranAndFailed` reads as cut off. None of them says anything about the check:
-  // it neither turns the line red nor takes the red away.
+  // it neither turns the line red nor takes the red away. Whether a run failed or passed is decided by `verdictOf`, since an exit
+  // code of 0 does not always mean that the check passed.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const r = await next(e)
     // The row of a task comes first: a subagent's call and a command that is no check start one as well.
@@ -421,11 +423,12 @@ export const register: Register = (on, options) => {
     if (r.isError && !ranAndFailed(r.text)) return r
     // A command started in the background is answered at once, without an error flag and before it has run: it neither passed nor failed.
     if (e.run_in_background === true || typeof started?.backgroundTaskId === 'string') return r
-    await safely($, 'Bash', () =>
-      r.isError
+    await safely($, 'Bash', () => {
+      const verdict = verdictOf({ command: String(e.command), isError: r.isError === true, hidden: started?.hiddenRunFailure, text: r.text })
+      return verdict === 'failed'
         ? update($, failure, () => failureKey(checks))
-        : update($, failure, current => (current !== null && hasPassed(current, checks) ? null : current)),
-    )
+        : update($, failure, current => (current !== null && hasPassed(current, checks) ? null : current))
+    })
     return r
   })
 
