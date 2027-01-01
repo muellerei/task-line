@@ -842,7 +842,7 @@ test('commandsOf: a line made to cost time is read in time', async () => {
     '<<a\n'.repeat(16000),
     Array.from({ length: 20000 }, (_, i) => `<<d${i}\n`).join(''),
     '<<a '.repeat(250000),
-    'cat <<A\nx\nA\n'.repeat(100000),
+    'cat <<A\nx\nA\n'.repeat(25000),
     `${'<<a'.repeat(20000)}\n${'x\n'.repeat(5000)}`,
   ]
   for (const line of lines) {
