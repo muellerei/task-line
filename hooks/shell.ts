@@ -1,5 +1,8 @@
 // Reading a command line as a shell does, and finding the checks (tests, builds, linters) in it.
 
+import { KEYWORDS, isAssignment, runOf } from './flow'
+import type { Call, Command, Token } from './flow'
+
 // Commands that test or build: a failing one turns the line red, other failing commands (a grep with no match) do not. The README
 // (Failing checks) lists them: keep both in step. The name must end there: `cat pytest.ini`, `ls tsc/` and `make-dist` name a file or
 // another command.
@@ -28,7 +31,7 @@ const STARTERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'bunx', 'go'])
 const START_WORDS = new Set(['exec', 'x', 'dlx', 'tool'])
 
 // Words that come before the command they start: a shell keyword, an environment assignment, a runner such as `uv run`.
-const BEFORE = new Set(['sudo', 'time', 'nice', 'nohup', 'command', 'exec', 'env', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{'])
+const BEFORE = new Set([...KEYWORDS, 'sudo', 'nice', 'nohup', 'command', 'exec', 'env'])
 
 // The body of a here document is text, not commands: cut from the line after the opener to its terminator, and keep the rest of the
 // opener's own line (`cat <<EOF > f && npm test` still runs the test). A scan, not one regular expression: a pattern that backtracks
@@ -85,10 +88,9 @@ function withoutHeredocs(line: string): string {
 // a backtick or a line break ends a command, a backslash before a line break joins the lines, and the body of a here document is no command.
 // A redirection (`2>&1`, `> log`, `&> log`, `< in`) and what it names are no words of the command. `isParallel` says that a single `&`
 // lets commands run side by side, or one in the background of the line.
-function readLine(line: string): { commands: string[][]; isParallel: boolean } {
+function readLine(line: string): { tokens: Token[]; isParallel: boolean } {
   const text = withoutHeredocs(line)
-  const commands: string[][] = []
-  let isParallel = false
+  const tokens: Token[] = []
   let words: string[] = []
   let word = ''
   let started = false
@@ -105,7 +107,7 @@ function readLine(line: string): { commands: string[][]; isParallel: boolean } {
   const endCommand = () => {
     endWord()
     isTarget = false
-    if (words.length > 0) commands.push(words)
+    if (words.length > 0) tokens.push({ words })
     words = []
   }
   for (let i = 0; i < text.length; i++) {
@@ -136,18 +138,20 @@ function readLine(line: string): { commands: string[][]; isParallel: boolean } {
       // the start of `&>`: the `>` is read next
     } else if ('\n;|&()`'.includes(char)) {
       // `&&` and `|&` are no single `&`
-      if (char === '&' && text[i + 1] !== '&' && !'&|'.includes(text[i - 1] ?? ' ')) isParallel = true
+      const isSingle = char === '&' && text[i + 1] !== '&' && !'&|'.includes(text[i - 1] ?? ' ')
       endCommand()
+      tokens.push({ op: char === '&' && !isSingle ? '&&' : char })
     } else {
       word += char
       started = true
     }
   }
   endCommand()
-  return { commands, isParallel }
+  return { tokens, isParallel: tokens.some(({ op }) => op === '&') }
 }
 
-export const commandsOf = (line: string): string[][] => readLine(line).commands
+// The commands as they are written, a function body where it is defined. Only the tests call it, to pin how a line is split.
+export const commandsOf = (line: string): string[][] => readLine(line).tokens.flatMap(({ words }) => (words ? [words] : []))
 
 // make, gradle and mvn name the work as targets or goals among options and variables, so they are not matched by the pattern above: the
 // check is the program and the first of its test, build or check goal (`make -C build test`, `mvn clean verify`). A word that an option
@@ -184,7 +188,7 @@ function goalCheck(program: string, args: string[]): string | null {
     const word = args[i]!
     if (spec.values.includes(word)) i += 1
     else if (word === '-j' && /^\d+$/.test(args[i + 1] ?? '')) i += 1
-    else if (!word.startsWith('-') && !/^[A-Za-z_]\w*=/.test(word)) goals.push(word.toLowerCase())
+    else if (!word.startsWith('-') && !isAssignment(word)) goals.push(word.toLowerCase())
   }
   // the name has to end there, as for the pattern above: `test:unit` is the goal `test`, `testing` is none
   for (const goal of goals) {
@@ -228,7 +232,7 @@ function withoutPrefixes(words: string[]): string[] {
   while (i < words.length) {
     const word = words[i]!
     const next = words[i + 1]
-    if (/^[A-Za-z_]\w*=/.test(word) || BEFORE.has(word)) i += 1
+    if (isAssignment(word) || BEFORE.has(word)) i += 1
     else if (isTimeout(word)) i = afterTimeout(words, i)
     else if ((word === 'uv' || word === 'poetry' || word === 'pipenv') && next === 'run') i += 2
     else if ((word === 'bundle' || word === 'pnpm') && next === 'exec') i += 2
@@ -285,11 +289,16 @@ function checkOfWords(words: string[]): string | null {
   return found ? found[0].toLowerCase().replace(/\s+/g, ' ') : null
 }
 
+// What a command line runs, with its functions at their calls.
+function runLine(line: string) {
+  const { tokens, isParallel } = readLine(line)
+  return { ...runOf(tokens, checkOfWords), isParallel }
+}
+
 // Every check a command line runs, in order, each once: `npm run build && npm test` runs two.
 export function checksOf(line: string): string[] {
   const checks: string[] = []
-  for (const words of commandsOf(line)) {
-    const check = checkOfWords(words)
+  for (const { check } of runLine(line).commands) {
     if (check !== null && !checks.includes(check)) checks.push(check)
   }
   return checks
@@ -317,32 +326,60 @@ export type Reading = {
   // More than one command of the line is a check: a pass in the output then says nothing about the others.
   hasSeveralChecks: boolean
   // 'any': commands run side by side, their results come in no order. 'rerun': files changed and every check that ran before the
-  // change ran again after it, so the last result replaces the ones before. 'last': the last result counts.
-  order: 'any' | 'rerun' | 'last'
+  // change ran again after it, so the last result replaces the ones before. 'last': the last result counts. 'unclear': there is a
+  // single `&` in the line but no check in the background, and something was checked again after a change: a failure before a last
+  // pass may be the one the change was made for.
+  order: 'any' | 'rerun' | 'last' | 'unclear'
   // The words of each command that is a check, as written: a missing program among them means that the check did not run.
   checkCommands: string[][]
   // A check runs behind `timeout`, which can cut it off without a word.
   isTimed: boolean
 }
 
-// Whether files change after a check and every check that ran up to then runs again. `checks` holds the check of each command, or null.
-function isRunAgain(commands: string[][], checks: (string | null)[]): boolean {
-  const first = checks.findIndex(check => check !== null)
-  // `python3 -m pytest` and `node --test` are checks, not scripts that change something
-  const change = commands.findIndex((words, i) => i > first && checks[i] === null && changesFiles(words))
-  if (first === -1 || change === -1) return false
-  const after = new Set(checks.slice(change + 1))
-  return checks.slice(0, change).every(check => check === null || after.has(check))
+// `python3 -m pytest` and `node --test` are checks, not scripts that change something.
+const isChange = ({ words, check }: Command) => check === null && changesFiles(words)
+
+// Whether every check that ran before the command at `change` runs again after it.
+function allRunAfter(commands: Command[], change: number): boolean {
+  const after = new Set(commands.slice(change + 1).map(({ check }) => check))
+  return commands.slice(0, change).every(({ check }) => check === null || after.has(check))
+}
+
+// Whether files change after a check and every check that ran up to then runs again.
+function isRunAgain(commands: Command[]): boolean {
+  const first = commands.findIndex(({ check }) => check !== null)
+  const change = commands.findIndex((command, i) => i > first && isChange(command))
+  return first !== -1 && change !== -1 && allRunAfter(commands, change)
+}
+
+// Whether files change between two calls of one function and every check from before runs again. The function may be the test
+// itself, with a program inside that is no known check.
+function isCalledAgain(commands: Command[], calls: Call[]): boolean {
+  const first = new Map<string, number>()
+  // for the first call of each function, where its last one starts
+  const reach = new Map<number, number>()
+  for (const { name, command } of calls) {
+    const start = first.get(name) ?? command
+    first.set(name, start)
+    reach.set(start, command)
+  }
+  let last = 0
+  const change = commands.findIndex((command, i) => {
+    last = Math.max(last, reach.get(i) ?? 0)
+    return last > i && isChange(command)
+  })
+  return change !== -1 && allRunAfter(commands, change)
 }
 
 export function readingOf(line: string): Reading {
-  const { commands, isParallel } = readLine(line)
-  const checks = commands.map(checkOfWords)
-  const count = checks.filter(check => check !== null).length
-  const isExitHonest = !isParallel && count === 1 && checks.at(-1) !== null
+  const { commands, calls, isCheckInBackground, isParallel } = runLine(line)
+  const checkCommands = commands.filter(({ check }) => check !== null).map(({ words }) => words)
+  const count = checkCommands.length
+  const isExitHonest = !isParallel && count === 1 && commands.at(-1)!.check !== null
   const hasSeveralChecks = count > 1
-  const order = isParallel ? 'any' : isRunAgain(commands, checks) ? 'rerun' : 'last'
-  const checkCommands = commands.filter((_, i) => checks[i] !== null)
+  const isAgain = isRunAgain(commands)
+  let order: Reading['order'] = isAgain ? 'rerun' : 'last'
+  if (isParallel) order = !isCheckInBackground && (isAgain || isCalledAgain(commands, calls)) ? 'unclear' : 'any'
   const isTimed = checkCommands.some(words => words.slice(0, words.length - withoutPrefixes(words).length).some(isTimeout))
   return { isExitHonest, hasSeveralChecks, order, checkCommands, isTimed }
 }

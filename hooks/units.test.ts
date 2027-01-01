@@ -1330,3 +1330,206 @@ test('verdictOf: a check that timeout may have cut off neither failed nor passed
   expect(ended('timeout 60 pytest', 0)).toBe('passed')
   expect(ended('timeout 60 pytest | tail -5', 0, '', 'tests')).toBe('failed')
 })
+
+test('checksOf: the body of a shell function counts where the function is called', () => {
+  const called = [
+    't() { pytest; }; t',
+    't () {\n  pytest\n}\nt',
+    'function t { pytest; }; t',
+    'function t() { pytest; }; t',
+    't() ( pytest ); t',
+    'function t ( pytest ); t',
+    't()\n{ pytest; }; t',
+    'function t\n{ pytest; }; t',
+    't()\n(\n  pytest\n)\nt',
+    't() { pytest; }; FOO=1 t a',
+    't() { pytest; }; if t; then echo; fi',
+    't() { pytest; }; ! t',
+    't() { pytest; }; time t',
+    't() { pytest; }; t | tail',
+    't() { pytest; }; x=$(t)',
+    't() { pytest; }; t &',
+    '{ t() { pytest; }; t; }',
+    'u() { pytest; }; t() { u; }; t',
+    't() { u() { pytest; }; u; }; t',
+    't() { { echo; }; if x; then { pytest; }; fi; }; t',
+  ]
+  for (const line of called) expect(checksOf(line), JSON.stringify(line)).toEqual(['pytest'])
+  // the call stands where the function ran: the change between two calls is seen
+  expect(readingOf("t() { pytest | tail; }; t; sed -i '' s/a/b/ x; t").order).toBe('rerun')
+  expect(readingOf('t() { pytest; }; t').isExitHonest).toBe(true)
+})
+
+test('checksOf: a function with no call to be seen in the line is read where it is defined', () => {
+  const unseen = [
+    't() { pytest; }',
+    'function t { echo; pytest; }',
+    't() ( pytest )',
+    't() { pytest; }; echo "result: $(t)"',
+    't() { pytest; }; out="$(t)"; echo "$out"',
+    't() { pytest; }; trap t EXIT',
+    't() { pytest; }; eval t',
+    't() { pytest; }; bash -c t',
+    't() { pytest; }; echo a | xargs t',
+    't() { pytest; }; for x in t; do $x; done',
+    't; t() { pytest; }',
+    'a() { pytest; }; b() { a; }; trap b EXIT',
+  ]
+  for (const line of unseen) expect(checksOf(line), JSON.stringify(line)).toEqual(['pytest'])
+  // read as before: with the words of the definition, so the exit code is not that of the check
+  expect(readingOf('t() { pytest; }; echo "$(t)"').isExitHonest).toBe(false)
+  expect(piped('t() { pytest | tail -3; }; echo "result: $(t)"', '1 failed in 0.1s')).toBe('failed')
+  // as it is written, the first command behind `function t {` is not read
+  expect(checksOf('function t { pytest; }; trap t EXIT')).toEqual([])
+  // also one inside a function that is called twice stays there once
+  expect(readingOf('o() { i() { pytest; }; }; o; o').hasSeveralChecks).toBe(false)
+  // a definition on the same line as the opening of the function around it
+  expect(checksOf('function a { function b { echo; pytest; }; go vet; }; a')).toEqual(['pytest', 'go vet'])
+  // of two definitions of one name, the one that is called stands at its call, the other where it is
+  expect(checksOf('t() { pytest; }; t() { go vet; }; t; tsc')).toEqual(['pytest', 'go vet', 'tsc'])
+  expect(checksOf('t() { pytest; }; t; tsc; t() { go vet; }')).toEqual(['pytest', 'tsc', 'go vet'])
+})
+
+test('checksOf: a program that starts a program is no call, and inside its own body the name is the program', () => {
+  for (const runner of ['command', 'sudo', 'env', 'nohup', 'nice', 'exec', 'timeout 5'])
+    expect(checksOf(`npm() { pytest; }; npm run lint; ${runner} npm test`), runner).toEqual(['pytest', 'npm test'])
+  expect(checksOf('npm() { command npm "$@"; }; npm test')).toEqual(['npm test'])
+  expect(checksOf('npm() { npm "$@"; }; npm test')).toEqual(['npm test'])
+  expect(checksOf('t() { t; pytest; }; t')).toEqual(['pytest'])
+  expect(checksOf('a() { b; }; b() { a; pytest; }; a')).toEqual(['pytest'])
+})
+
+test('checksOf: every "$@" in a body stands for the words of the call', () => {
+  expect(checksOf('npm() { command npm "$@" | cat; }; npm test')).toEqual(['npm test'])
+  expect(checksOf('retry() { "$@" || "$@"; }; retry npm test')).toEqual(['npm test'])
+  expect(readingOf('retry() { "$@" || "$@"; }; retry npm test').hasSeveralChecks).toBe(true)
+  expect(checksOf('t() { go "$@" ./...; }; t vet')).toEqual(['go vet'])
+  expect(checksOf('run() { echo "$1"; "$@"; }; run npm test')).toEqual(['npm test'])
+  expect(checksOf('t() { go "$@"; }; t vet ./...')).toEqual(['go vet'])
+  expect(checksOf('t() ( cd x && go $@ ); t test')).toEqual(['go test'])
+  expect(checksOf('a() { b "$@"; }; b() { go "$@"; }; a build')).toEqual(['go build'])
+  expect(checksOf('t() { "$@"; }; t')).toEqual([])
+})
+
+test('checksOf: a definition that cannot be read is read as before', () => {
+  for (const line of ['t() { pytest', 't() ( pytest', 'function t { pytest', 't() pytest'])
+    expect(checksOf(line), line).toEqual(line === 'function t { pytest' ? [] : ['pytest'])
+})
+
+// A line whose check ran, whose files changed and whose check ran again: its results come in order unless something is added.
+const RERUN = "pytest | tail -1; sed -i '' s/a/b/ x; pytest | tail -1"
+
+test('readingOf: a check in the background puts the results in no order, also with a run after a change', () => {
+  const background = [
+    '(pytest a) & wait',
+    'pytest a | tail &',
+    '{ pytest; echo; } &',
+    'for d in a b; do pytest $d; done & wait',
+    'for d in a b; do (cd $d && pytest) & done; wait',
+    'while pytest; do sleep 1; done &',
+    'if pytest; then echo; fi &',
+    'case a in a) pytest;; esac &',
+    '{ f() { echo; }; f; pytest a; echo; } &',
+    '{ function f { echo; }; pytest a; } &',
+    'pytest a && echo &',
+    'pytest a &&\n echo &',
+    'x=$(pytest a) &',
+    't() { pytest a; }; t &',
+    't() { pytest a & wait; }; t',
+    't() { pytest a; }; if t; then echo; fi &',
+  ]
+  for (const line of background) expect(readingOf(`${RERUN}; ${line}`).order, JSON.stringify(line)).toBe('any')
+})
+
+test('readingOf: with no check in the background a run after a change leaves the order unclear', () => {
+  const other = ['./a.sh &', '\n./a.sh &', '(./a.sh & ./b.sh & wait)', '{ ./a.sh; } &', 'for x in a; do ./a.sh; done &', 'if true; then ./a.sh & fi']
+  for (const line of other) expect(readingOf(`${RERUN}; ${line}`).order, JSON.stringify(line)).toBe('unclear')
+  expect(readingOf('pytest | tail -1; (./a.sh & wait)').order).toBe('any')
+})
+
+test('readingOf: a function called before and after a change was run again', () => {
+  const t = "t() { (./run.sh a | grep ok) & wait; }; sed='x'; "
+  const change = "sed -i '' s/a/b/ x"
+  expect(readingOf(`${t}t; ${change}; go vet ./...; t`).order).toBe('unclear')
+  // not around the change, another function, or a check from before that does not run again
+  for (const line of [`t; t; ${change}; go vet ./...`, `u() { echo; }; t; ${change}; u`, `go test | tail; t; ${change}; t`])
+    expect(readingOf(`${t}${line}`).order, line).toBe('any')
+})
+
+test('readingOf: a function that only prints does not tell that something was run again', () => {
+  const change = "sed -i '' s/a/b/ x"
+  const checks = 'pytest a | tail -3; pytest b | tail -3'
+  for (const say of [
+    'say() { echo "== $*"; }',
+    'say() { printf "%s" "$1"; }',
+    'say() { { echo a; echo b; } >&2; }',
+    'say() { log "$@"; }; log() { echo "$@"; }',
+  ]) {
+    const line = `${say}; say fix; ${change}; ${checks}; say done; ./server.sh > log 2>&1 &`
+    expect(readingOf(line).order, say).toBe('any')
+    expect(verdictOf({ command: line, isError: false, hidden: 'tests', text: '1 failed in 0.1s\n3 passed in 0.1s' }), say).toBe('failed')
+  }
+  // one other program in the body is enough
+  expect(readingOf(`say() { echo; ./run.sh; }; say; ${change}; go vet ./...; say; ./server.sh &`).order).toBe('unclear')
+})
+
+test('verdictOf: where the order is unclear, a failure before a last pass decides nothing', () => {
+  const line = `${RERUN}; (./a.sh & wait)`
+  const both = '1 failed in 0.1s\n4 passed in 0.1s'
+  for (const hidden of [undefined, 'tests']) {
+    expect(verdictOf({ command: line, isError: false, hidden, text: both }), `${hidden}`).toBeNull()
+    expect(verdictOf({ command: line, isError: true, hidden, text: `Exit code 1\n${both}` }), `${hidden}`).toBeNull()
+  }
+  expect(piped(line, '4 passed in 0.1s\n1 failed in 0.1s')).toBe('failed')
+  expect(piped(line, '4 passed in 0.1s')).toBe('passed')
+  expect(verdictOf({ command: line, isError: false, hidden: 'tests', text: '4 passed in 0.1s' })).toBe('failed')
+})
+
+test('checksOf: functions that give more than 1,000 commands leave the line as it is written', () => {
+  // read as written, `p pytest` is no check
+  const line = (calls: number) => `p() { "$@"; }; p pytest; t() { a; }; ${'t; '.repeat(calls)}`
+  expect(checksOf(line(999))).toEqual(['pytest'])
+  expect(checksOf(line(1000))).toEqual([])
+})
+
+test('checksOf: functions nested more than 100 deep leave the line as it is written', () => {
+  const chain = (depth: number) => `p() { "$@"; }; p pytest; ${Array.from({ length: depth }, (_, i) => `f${i}() { f${i + 1}; }; `).join('')}f0`
+  expect(checksOf(chain(100))).toEqual(['pytest'])
+  expect(checksOf(chain(101))).toEqual([])
+})
+
+test('checksOf: functions that take more than 100,000 steps leave the line as it is written', () => {
+  // the body costs one step for its command, one for each word of it and one for the `;` after it
+  const line = (words: number) => `p() { "$@"; }; p pytest ${'x '.repeat(words - 1)}`
+  expect(checksOf(line(99_998))).toEqual(['pytest'])
+  expect(checksOf(line(99_999))).toEqual([])
+})
+
+// Each function calls the next one twice, the last one runs `leaf`. Few enough that a missing limit fails the test and does not hang.
+const doubling = (leaf: string) => `${Array.from({ length: 22 }, (_, i) => `f${i}() { f${i + 1}; f${i + 1}; }; `).join('')}f22() { ${leaf}; }; f0; pytest`
+
+test('readingOf: functions made to cost time are read in time', () => {
+  const lines = [
+    doubling('echo'),
+    doubling('g() { echo; }'),
+    `t() { ${'t; '.repeat(3000)}}; ${'t; '.repeat(3000)}pytest`,
+    `t() { ${'x() { :; }; '.repeat(2000)}}; ${'t; '.repeat(6000)}pytest`,
+    `${'f() {\n'.repeat(11000)}pytest`,
+    `${'f() (\n'.repeat(11000)}pytest`,
+    `f()${'\n'.repeat(30000)}{ ${'a\n'.repeat(15000)}}; f`,
+    `${Array.from({ length: 5000 }, (_, i) => `f${i}() { f${i + 1}; }; `).join('')}f0; pytest`,
+    `t() { "$@"; }; ${'t '.repeat(30000)}pytest`,
+    `t() { ${'"$@" '.repeat(10000)}; }; t ${'x '.repeat(10000)}`,
+    `a() { b "$@" "$@"; }; b() { c "$@" "$@"; }; c() { d "$@" "$@"; }; d() { e "$@" "$@"; }; a ${'x '.repeat(15000)}`,
+    `a() { b "$@"; b "$@"; }; b() { a2 "$@"; a2 "$@"; }; a2() { c "$@"; c "$@"; }; c() { "$@"; }; a ${'x '.repeat(30000)}`,
+    `t() { ${'{ '.repeat(15000)}x; }; t`,
+    `${'{ '.repeat(15000)}${'x& '.repeat(10000)}pytest`,
+    `t() { :; }; ${'t & '.repeat(15000)}sed -i x y; pytest`,
+    `o() { i() { ${'a; '.repeat(5000)}}; }; ${'o; '.repeat(3000)}pytest`,
+  ]
+  for (const line of lines) {
+    const started = Date.now()
+    readingOf(line)
+    expect(Date.now() - started, line.slice(0, 30)).toBeLessThan(500)
+  }
+})

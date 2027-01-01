@@ -171,7 +171,7 @@ A failing test or build command turns the newest unfinished list red (a finished
 | `mvn`, `mvnw` | the goal `test`, `package` or `verify`, also after other goals (`mvn clean verify`); `mvn clean` is no check |
 | `dotnet` | `test` or `build` |
 
-- A check has to be the command that starts, read as a shell reads a line: `cd app && npm test` counts, `echo "run cargo test"` does not. How the line is read is in [How a command is read](docs/failing-checks.md).
+- A check has to be the command that starts, read as a shell reads a line: `cd app && npm test` counts, `echo "run cargo test"` does not. The body of a shell function counts where the function is called, or where it is defined when the line shows no call. How the line is read is in [How a command is read](docs/failing-checks.md).
 - Options between the program and its subcommand are skipped (`npm --prefix app test` counts), and so is what comes before the program (`sudo`, `uv run`, `FOO=1`). A redirection such as `2>&1` or `> log` is no part of the command.
 - A tool that a package manager starts counts under its own name: `pnpm exec vitest`, `yarn eslint`, `bunx tsc`, `npx --no-install playwright test` and `go tool staticcheck`.
 - Any other failing command (a `grep` with no match for one) never counts, and neither does a command run by a subagent.
@@ -239,6 +239,7 @@ A test fails when a hook on another event, or on another door of the session, is
 | Background tasks shown | 2, the rest as `+N` | `SHOWN_MAX` (`background.ts`) | `register.test.tsx`, the tests for three and four tasks |
 | Description of a background task in a narrow band | dropped whole under 4 cells, never shown as an ellipsis alone; the kind is cut only when it does not fit even alone, to one cell at least; `+N` is never cut | `LABEL_MIN` (`background.ts`) | `boundaries.test.tsx`, the tests for the room of the description; `units.test.ts`, the `labelIn` and `rowShapeOf` tests |
 | Width of the row of background tasks above a question dialog | 40 cells with the glyph, because the host counts the tree there at 40 columns | `DIALOG_COLUMNS` (`register.tsx`) | `dialog.test.tsx`, the tests for the 40 columns |
+| Shell functions in a command line | at most 1,000 commands, calls 100 deep and 100,000 steps; beyond that the line is read as it is written | `MAX_COMMANDS`, `MAX_DEPTH`, `MAX_STEPS` (`flow.ts`) | `units.test.ts`, the three `checksOf` tests of functions that `leave the line as it is written` |
 | Lists drawn in the band | 2, unfinished ones first | `MAX_LISTS` (`register.tsx`), `pickShown` (`lists.ts`) | `boundaries.test.tsx`, the test for two lists, and `register.test.tsx`, the tests for open and finished lists; the background rows come on top of the two |
 | Settings `lingerSeconds` and `joinSeconds` | 0 to 120 seconds, a value outside is set to the nearest | `SETTING_MAX_SECONDS` (`config.ts`) | `units.test.ts`, the `settingToMs` test |
 

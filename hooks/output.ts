@@ -152,6 +152,8 @@ export function verdictOf({ command, isError, hidden, text }: Run): Verdict | nu
     return isError ? 'failed' : 'passed'
   }
   const printed = resultOf(text, order === 'any', checkCommands)
+  // Where the order is unclear, a failure before a last pass decides nothing, whatever the host says.
+  if (order === 'unclear' && printed === 'passed' && resultOf(text, true, checkCommands) === 'failed') return null
   const isUntold = isError && printed === 'passed'
   // After a change to the files the host's mark may stand for a run that is outdated: the last result counts against it.
   if (order === 'rerun' && printed !== null) return isUntold ? null : printed
