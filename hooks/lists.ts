@@ -44,6 +44,23 @@ export function put(all: TaskList[], name: string, change: (tasks: Task[]) => Ta
   return tasks.length === 0 ? rest : [...rest, { name, tasks, doneAt: null, isHidden: false }].slice(-MAX_KEPT_LISTS)
 }
 
+// The lists to draw, at most `max` (1 or more), out of those that may still be shown, in the order of the state, and the one Claude
+// works on, which waits and fails. The newest unfinished lists come first, the newest finished ones take the places that are left. With
+// every list finished the newest one is the current one.
+export function pickShown(live: TaskList[], max: number): { shown: TaskList[]; current: TaskList | undefined } {
+  const isOpen = (l: TaskList) => l.tasks.some(t => t.status !== 'done')
+  const open = live.filter(isOpen).slice(-max)
+  const picked = new Set([
+    ...open,
+    ...live
+      .filter(l => !isOpen(l))
+      .reverse()
+      .slice(0, max - open.length),
+  ])
+  const shown = live.filter(l => picked.has(l))
+  return { shown, current: open.at(-1) ?? shown.at(-1) }
+}
+
 // The calls of one turn reach the tools in the order Claude issues them, but they answer in any order, and the line hears an answer when
 // it comes. Each call takes a number when it starts, and a change counts by that number: a write to a task is let go when a call issued
 // later already wrote the task, a write to a list is let go when a call issued later already closed it, and a close takes away only the

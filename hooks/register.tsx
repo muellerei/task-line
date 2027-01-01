@@ -5,7 +5,7 @@ import type { Item, RunningTask, Task, TaskList } from '../types'
 import { SHOWN_MAX, endOf, itemsOf, labelIn, labelOf, rowShapeOf, withStarters, withTask, withoutTask } from './background'
 import { LIST_MAX, plain, fit, width } from './cells'
 import { timingOf } from './config'
-import { BUILTIN, closeTasks, issue, put, statusOf, withStatus, writeTask } from './lists'
+import { BUILTIN, closeTasks, issue, pickShown, put, statusOf, withStatus, writeTask } from './lists'
 import type { Timing } from './lists'
 import { DEFAULT_COLUMNS, PERCENT_WIDTH, layout, progressOf, rowOf } from './layout'
 import type { Row } from './layout'
@@ -165,11 +165,10 @@ async function lineOf($: Engine, e: RenderInput, columns: number, timing: Timing
   // A finished list is judged by its age, not by a timer alone: a reload of this module drops timers, the state stays.
   const now = await $.clock.now()
   const age = (l: TaskList) => (typeof l.doneAt === 'number' && Number.isFinite(l.doneAt) ? now - l.doneAt : 0)
-  // Above the question dialog only the newest list is drawn. With two rows Claude Code refuses the tree and draws no line at all (its
+  // Above the question dialog only one list is drawn. With two rows Claude Code refuses the tree and draws no line at all (its
   // debug log: "more than 12 rows around the dialog"); one row passes. Found by hand, the limit is not documented.
-  const shown = (await read($, lists))
-    .filter(l => !l.isHidden && l.tasks.length > 0 && (l.doneAt === null || age(l) < timing.lingerMs))
-    .slice(isPlain ? -1 : -MAX_LISTS)
+  const live = (await read($, lists)).filter(l => !l.isHidden && l.tasks.length > 0 && (l.doneAt === null || age(l) < timing.lingerMs))
+  const { shown, current } = pickShown(live, isPlain ? 1 : MAX_LISTS)
   const running = await read($, background)
   if (shown.length === 0 && running.length === 0) return null
   // A render may not write state: the hide runs just after, once the wait is over.
@@ -207,8 +206,8 @@ async function lineOf($: Engine, e: RenderInput, columns: number, timing: Timing
 
   const asking = (await read($, questions)) > 0
   const failed = await read($, failure)
-  // Only the newest list is the one Claude is working on.
-  const rows = shown.map((l, i) => rowOf(l, asking && i === shown.length - 1, i === shown.length - 1 ? failed : null))
+  // Only one list is the one Claude is working on.
+  const rows = shown.map(l => rowOf(l, asking && l === current, l === current ? failed : null))
   // A button needs a click: the desktop app and a fullscreen terminal have one, a terminal band does not.
   const canClick = e.surface !== 'terminal' || e.viewport?.isFullscreen === true
   const { label: labelWidth, bar: barWidth, showNote } = layout(rows, columns, canClick && !isPlain)

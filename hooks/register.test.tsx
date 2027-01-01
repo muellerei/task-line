@@ -1487,3 +1487,106 @@ test('with two checks in a line a pass in the output does not say which of them 
   await run('npm test && npm run build', { result: {}, isError: true, text: 'Exit code 1\n4 passed in 0.1s\nerror during build' })
   expect(await has(band, 'check failed')).toBe(true)
 })
+
+// Two or three lists, made in this order: the newest is the one written last. `rows` reads what each drawn row says.
+const listsSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0]) => {
+  mock.clock(on)
+  engine(on)
+  const answers: (() => void)[] = []
+  answering(on, async e => {
+    if (e.tool === 'AskUserQuestion') await new Promise<void>(resolve => answers.push(resolve))
+    return { result: {}, ...(e.tool === 'Bash' ? failedRun : { text: 'ok' }) }
+  })
+  const band = await mountBand($, 'terminal')
+  const write = (list: string, task: string, status: string) => item($, list, task, status)
+  const ask = async () => {
+    const asked = call($, { tool: 'AskUserQuestion', questions: [] })
+    await Promise.resolve()
+    return async () => {
+      answers.shift()?.()
+      await asked
+    }
+  }
+  const rows = async () => (await band.findAll({ type: 'Box' })).filter(b => String(b.props.key ?? '').startsWith('row:')).map(b => b.text)
+  return { band, write, ask, rows }
+}
+
+test('a question colours the open list, not a newer finished one', async ($, on) => {
+  const { write, ask, rows } = await listsSetup($, on)
+  await write('old', 'Build', 'doing')
+  await write('new', 'Ship', 'done')
+  const answer = await ask()
+  const [old, finished] = await rows()
+  expect(old).toContain('needs you')
+  expect(finished).toContain('Done')
+  expect(finished).not.toContain('needs you')
+  await answer()
+  expect((await rows()).join()).not.toContain('needs you')
+})
+
+test('a failed check colours the open list, and a question beats it', async ($, on) => {
+  const { write, ask, rows } = await listsSetup($, on)
+  await write('old', 'Build', 'doing')
+  await write('new', 'Ship', 'done')
+  await call($, { tool: 'Bash', command: 'npm test' })
+  expect((await rows())[0]).toContain('npm test failed')
+  expect((await rows())[1]).not.toContain('failed')
+  const answer = await ask()
+  expect((await rows())[0]).toContain('needs you')
+  expect((await rows()).join()).not.toContain('failed')
+  await answer()
+  expect((await rows())[0]).toContain('npm test failed')
+})
+
+test('of two open lists only the newer one turns red or yellow', async ($, on) => {
+  const { write, ask, rows } = await listsSetup($, on)
+  await write('old', 'Build', 'doing')
+  await write('new', 'Ship', 'doing')
+  await call($, { tool: 'Bash', command: 'npm test' })
+  expect((await rows())[0]).not.toContain('failed')
+  expect((await rows())[1]).toContain('npm test failed')
+  const answer = await ask()
+  expect((await rows())[0]).not.toContain('needs you')
+  expect((await rows())[1]).toContain('needs you')
+  await answer()
+  expect((await rows())[0]).not.toContain('failed')
+  expect((await rows())[1]).toContain('npm test failed')
+})
+
+test('open lists are shown before finished ones, which take the places that are left, in the order of their last change', async ($, on) => {
+  const { write, rows } = await listsSetup($, on)
+  const names = async () => (await rows()).map(text => /(alpha|beta|gamma|delta)/.exec(text)?.[0] ?? 'Done')
+  await write('alpha', 'One', 'doing')
+  await write('beta', 'Two', 'doing')
+  await write('gamma', 'Three', 'done')
+  expect(await names()).toEqual(['alpha', 'beta'])
+  await write('beta', 'Two', 'done')
+  // one open list: it and the newest finished one
+  expect(await rows()).toHaveLength(2)
+  expect((await rows())[0]).toContain('alpha: One')
+  expect((await rows())[1]).toContain('Done')
+})
+
+test('with an open list behind two newer finished ones, the band shows it and the newest finished one', async ($, on) => {
+  const { write, ask, rows } = await listsSetup($, on)
+  await write('old', 'Build', 'doing')
+  await write('mid', 'Check', 'done')
+  await write('new', 'Ship', 'done')
+  await write('new', 'Publish', 'done')
+  await ask()
+  const shown = await rows()
+  expect(shown).toHaveLength(2)
+  expect(shown[0]).toContain('old: Build')
+  expect(shown[0]).toContain('needs you')
+  expect(shown[1]).toContain('2/2')
+})
+
+test('with every list finished nothing waits and nothing is red', async ($, on) => {
+  const { band, write, ask, rows } = await listsSetup($, on)
+  await write('old', 'Build', 'done')
+  await write('new', 'Ship', 'done')
+  await call($, { tool: 'Bash', command: 'npm test' })
+  await ask()
+  expect(await rows()).toHaveLength(2)
+  for (const text of ['needs you', 'failed', '✕', '?']) expect(await has(band, text), text).toBe(false)
+})

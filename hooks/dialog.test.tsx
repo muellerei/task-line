@@ -1,6 +1,6 @@
 import { test, expect, mock } from 'claude-code/testing'
 
-import { answerOk, answering, append, call, endText, stopBeneath, todo, mockSession } from './test-support'
+import { WORK_STATE, answerOk, answering, append, call, endText, stopBeneath, todo, mockSession } from './test-support'
 import type { TestEngine } from './test-support'
 import { width } from './cells'
 
@@ -85,4 +85,37 @@ test('the dialog without a list shows a started task, until its notification', a
   expect((await rowsOf(view)).length).toBe(1)
   await append($, endText('b1'))
   expect(await (await dialog($)).find({ text: '↻' })).toBeUndefined()
+})
+
+const write = ($: TestEngine, list: string, task: string, status: string) => call($, { tool: WORK_STATE, list, fields: { task, status } })
+
+for (const finished of [1, 2]) {
+  test(`above the dialog stands the open list, with needs you, also behind ${finished} newer finished one(s)`, async ($, on) => {
+    mock.clock(on)
+    let answer = () => {}
+    answering(on, async e => {
+      if (e.tool === 'AskUserQuestion') await new Promise<void>(resolve => (answer = resolve))
+      return { result: {}, text: 'ok' }
+    })
+    await write($, 'old', 'Build', 'doing')
+    for (let i = 0; i < finished; i++) await write($, `new${i}`, 'Ship', 'done')
+    const view = await dialog($, 100)
+    const asked = call($, { tool: 'AskUserQuestion', questions: [] })
+    await Promise.resolve()
+    expect((await rowsOf(view)).length).toBe(1)
+    expect(await view.find({ text: 'old: Build' })).toBeDefined()
+    expect(await view.find({ text: 'needs you' })).toBeDefined()
+    answer()
+    await asked
+  })
+}
+
+test('above the dialog, with every list finished, stands the newest one', async ($, on) => {
+  mock.clock(on)
+  answerOk(on)
+  await write($, 'old', 'Build', 'done')
+  await write($, 'new', 'Ship', 'done')
+  const view = await dialog($, 100)
+  expect((await rowsOf(view)).length).toBe(1)
+  expect(await view.find({ text: 'new: Done' })).toBeDefined()
 })
