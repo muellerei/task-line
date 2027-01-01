@@ -19,7 +19,7 @@ Options between the program and its subcommand are skipped: `npm --prefix app te
 
 ## What comes before the program
 
-`FOO=1`, `sudo`, `time`, `env`, `uv run`, `poetry run`, `bundle exec` and `pnpm exec` are skipped. So `cd app && npm test` and `FOO=1 uv run pytest -x` count.
+`FOO=1`, `sudo`, `time`, `env`, `timeout` (and `gtimeout`) with its options and duration, `uv run`, `poetry run`, `bundle exec` and `pnpm exec` are skipped. So `cd app && npm test` and `FOO=1 uv run pytest -x` count.
 
 `npm`, `pnpm`, `yarn`, `bun`, `npx`, `bunx` and `go tool` can start a tool by its name, also after `exec`, `x` or `dlx` and options (`pnpm -s exec vitest`, `npx --no-install eslint`). The check then has the name of the tool, so a red of `npx vitest` is taken away by `vitest`.
 
@@ -37,6 +37,8 @@ A command that you interrupted, that ran into its timeout, that was started in t
 - a timeout: `Exit code 143` and a line that says so
 - a background start: an answer at once, before the command has run
 
+The programs `timeout` and `gtimeout` count the same way. A check behind one of them that ends with exit code 124 or 137, where the exit code answers, neither turns the line red nor clears it, unless Claude Code reports a failure or a result line that is read says failed.
+
 ## When the exit code is 0 and a check failed
 
 The exit code of a line is that of its last command, so `pytest | tail -5` exits with the code of `tail`. Where the check is the only check of the line and also its last command, and no single `&` runs commands side by side, the exit code answers and the output is not read. A failure that Claude Code reports counts there too. Everywhere else:
@@ -44,7 +46,8 @@ The exit code of a line is that of its last command, so `pytest | tail -5` exits
 - **Claude Code's report.** From 2.1.334 on (measured) a `Bash` result can carry `hiddenRunFailure` with `tests` or `other` when the host finds a failure in the printed text. Both make the run failed. Any other value is ignored. The field is marked as internal in the host's types, so it may change.
 - **The output.** The last line that tells a result counts, colour codes aside. With commands side by side any failure counts, since the results come in no order.
 - **A change in between.** When a command after a check changes files (`cp`, `mv`, `patch`, `sed -i`, a script run by `python`, `node`, `perl` or `ruby`, `git checkout`, `restore`, `reset`, `stash`, `apply`, `revert` or `switch`) and every check that ran before it runs again after it, the runs are about different code. The last result in the output then counts, also against the report of the host.
-- **Otherwise** the host's report counts as a failure; without one the last result, and without a result line the exit code.
+- **A missing program.** Behind a pipe, a run that never started prints nothing but the message of the shell, such as `command not found: timeout` (zsh, bash, sh and dash forms) or Python's `No module named pytest` for `-m pytest`. It is a result line that says failed, if the name is a word of a check's command: the program or what stands before it. A missing program of another command changes nothing.
+- **Otherwise** the host's report counts as a failure; without one the last result, and without a result line the exit code. Behind `timeout`, an exit code of 0 without a result line decides nothing, since a run that was cut off prints none; so `timeout 60 tsc | head` takes no red away.
 - **A line that ends in an error** while the output says passed: with one check nothing is decided, since something else may have failed or the check in a way the output does not tell. There is no new red, and a red that is there stays. With several checks the error stands, since it may come from one of them.
 
 Lines the mod reads as a result:

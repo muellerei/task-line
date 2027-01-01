@@ -212,6 +212,16 @@ function withoutFrontOptions(program: string, args: string[]): string[] {
   return args.slice(i)
 }
 
+const isTimeout = (word: string) => word === 'timeout' || word === 'gtimeout'
+// The options of `timeout` that take the next word as their value.
+const TIMEOUT_VALUES = ['-k', '-s', '--kill-after', '--signal']
+// Where the command starts that `timeout`, at `at`, runs: after its options and the duration.
+function afterTimeout(words: string[], at: number): number {
+  let i = at + 1
+  while (words[i]?.startsWith('-')) i += TIMEOUT_VALUES.includes(words[i]!) ? 2 : 1
+  return i + 1
+}
+
 // A command without what comes before the program: `FOO=1 uv run pytest -x` is `pytest -x`.
 function withoutPrefixes(words: string[]): string[] {
   let i = 0
@@ -219,6 +229,7 @@ function withoutPrefixes(words: string[]): string[] {
     const word = words[i]!
     const next = words[i + 1]
     if (/^[A-Za-z_]\w*=/.test(word) || BEFORE.has(word)) i += 1
+    else if (isTimeout(word)) i = afterTimeout(words, i)
     else if ((word === 'uv' || word === 'poetry' || word === 'pipenv') && next === 'run') i += 2
     else if ((word === 'bundle' || word === 'pnpm') && next === 'exec') i += 2
     else break
@@ -308,6 +319,10 @@ export type Reading = {
   // 'any': commands run side by side, their results come in no order. 'rerun': files changed and every check that ran before the
   // change ran again after it, so the last result replaces the ones before. 'last': the last result counts.
   order: 'any' | 'rerun' | 'last'
+  // The words of each command that is a check, as written: a missing program among them means that the check did not run.
+  checkCommands: string[][]
+  // A check runs behind `timeout`, which can cut it off without a word.
+  isTimed: boolean
 }
 
 // Whether files change after a check and every check that ran up to then runs again. `checks` holds the check of each command, or null.
@@ -326,8 +341,10 @@ export function readingOf(line: string): Reading {
   const count = checks.filter(check => check !== null).length
   const isExitHonest = !isParallel && count === 1 && checks.at(-1) !== null
   const hasSeveralChecks = count > 1
-  if (isParallel) return { isExitHonest, hasSeveralChecks, order: 'any' }
-  return { isExitHonest, hasSeveralChecks, order: isRunAgain(commands, checks) ? 'rerun' : 'last' }
+  const order = isParallel ? 'any' : isRunAgain(commands, checks) ? 'rerun' : 'last'
+  const checkCommands = commands.filter((_, i) => checks[i] !== null)
+  const isTimed = checkCommands.some(words => words.slice(0, words.length - withoutPrefixes(words).length).some(isTimeout))
+  return { isExitHonest, hasSeveralChecks, order, checkCommands, isTimed }
 }
 
 // A line that ran several checks tells only that it failed, not which of them: the exit code and the host's mark are one for the whole
@@ -346,3 +363,6 @@ export const hasPassed = (key: string, passed: string[]) => key.split(JOIN).ever
 const RAN_AND_FAILED = /^Exit code [1-9]\d*/
 const CUT_OFF = /^Exit code \d+\n(?:\[Request interrupted|Command timed out)/
 export const ranAndFailed = (text: unknown) => typeof text === 'string' && RAN_AND_FAILED.test(text) && !CUT_OFF.test(text)
+// The codes with which `timeout` ends a command it cut off: 124, and 137 where it had to kill it.
+const TIMED_OUT = /^Exit code (?:124|137)\b/
+export const isTimeoutCode = (text: unknown) => typeof text === 'string' && TIMED_OUT.test(text)

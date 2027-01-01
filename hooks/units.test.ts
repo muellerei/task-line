@@ -1253,3 +1253,80 @@ test('resultOf: a run that failed with every test passed is failed, until a new 
     expect(resultOf(`${text}\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total`), `${tool}, then jest`).toBe('passed')
   }
 })
+
+const piped = (command: string, text: string) => verdictOf({ command, isError: false, hidden: undefined, text })
+
+test('verdictOf: a program of a check that the shell or Python does not find is a failed run', () => {
+  const missing: [string, string][] = [
+    ['timeout 120 pnpm exec vitest run 2>&1 | tail -80', '(eval):1: command not found: timeout'],
+    ['pnpm test | tail -5', 'zsh:1: command not found: pnpm'],
+    ['pnpm test | tail -5', 'bash: line 1: pnpm: command not found'],
+    ['vitest run | tail -5', '/bin/sh: vitest: command not found'],
+    ['pnpm test | tail -5', 'sh: 1: pnpm: not found'],
+    ['python3 -m pytest -q | tail -5', '/usr/bin/python3: No module named pytest'],
+    ['cd app && uv run pytest | tail -5', '(eval):1: command not found: uv'],
+    ['pytest | tail -5', '4 passed in 0.1s\n(eval):1: command not found: pytest'],
+  ]
+  for (const [command, text] of missing) expect(piped(command, text), text).toBe('failed')
+})
+
+test('verdictOf: another missing program, a look-alike or a later pass is no failed run', () => {
+  const other: [string, string][] = [
+    ['pytest | tail -5; foo', '(eval):1: command not found: foo'],
+    ['timeout 5 foo; pytest | tail -5', '(eval):1: command not found: timeout'],
+    ['pytest | tail -5', '(eval):1: command not found: py'],
+    ['pytest | tail -5', 'command not found: pytest -s=nb'],
+    ['pytest | tail -5', '(eval):1: command not found: pytest -s=nb'],
+    ['pytest | tail -5', 'log: bash: line 1: pytest: command not found'],
+    ['pytest | tail -5', 'log: zsh:1: command not found: pytest'],
+    ['pytest | tail -5', "ModuleNotFoundError: No module named 'pytest'"],
+    ['python3 -m pytest | tail -5', "/usr/bin/python3: No module named 'pytest'"],
+    ['python3 -m pytest | tail -5', '/usr/bin/python3: No module named yaml'],
+    ['pytest tests | tail -5', '/usr/bin/python3: No module named tests'],
+    ['pytest | tail -5', '(eval):1: command not found: pytest\n4 passed in 0.1s'],
+  ]
+  for (const [command, text] of other) expect(piped(command, text), `${command}: ${text}`).toBe('passed')
+  // side by side the results come in no order
+  expect(piped('pytest & npm test', '(eval):1: command not found: pytest\n4 passed in 0.1s')).toBe('failed')
+  expect(piped('cd app && pytest', '(eval):1: command not found: pytest')).toBe('passed')
+})
+
+test('checksOf: timeout with its options and its duration stands before the check', () => {
+  for (const line of ['timeout 60 pytest', 'timeout -k 5 -s KILL 1m pytest', 'gtimeout --foreground --kill-after=5 60 pytest'])
+    expect(checksOf(line), line).toEqual(['pytest'])
+  for (const line of ['timeout 60', 'timeout', 'timeout pytest']) expect(checksOf(line), line).toEqual([])
+})
+
+test('verdictOf: output made to cost time is read in time', () => {
+  const lines = ['/'.repeat(30000), 'sh: ' + '1: '.repeat(10000), 'bash: ' + 'a'.repeat(30000), '/python'.repeat(4000), '(eval):' + '1'.repeat(30000)]
+  for (const text of lines) {
+    const started = Date.now()
+    piped('python3 -m pytest | tail -5', text)
+    expect(Date.now() - started, text.slice(0, 20)).toBeLessThan(500)
+  }
+})
+
+const ended = (command: string, code: number, text = '', hidden?: unknown) =>
+  verdictOf({ command, isError: code !== 0, hidden, text: code === 0 ? text : `Exit code ${code}\n${text}` })
+
+test('verdictOf: a check that timeout may have cut off neither failed nor passed', () => {
+  // behind a pipe nothing tells how the run ended
+  for (const line of ['timeout 60 pytest | tail -5', 'gtimeout -k 5 60 pytest | tail -5', 'timeout 60 tsc | head', 'A=1 timeout 60 pytest; date'])
+    expect(ended(line, 0), line).toBeNull()
+  expect(ended('pytest | tail -5', 0)).toBe('passed')
+  expect(ended('timeout 60 pytest | tail -5', 0, '4 passed in 0.1s')).toBe('passed')
+  // the codes of timeout, where the exit code answers
+  for (const code of [124, 137]) {
+    for (const line of ['timeout 60 pytest', 'cd app && gtimeout 60 pytest', 'timeout 60 pytest | tail -5'])
+      expect(ended(line, code), `${line}: ${code}`).toBeNull()
+    expect(ended('pytest', code), `${code}`).toBe('failed')
+    expect(ended('pytest -k timeout', code), `${code}`).toBe('failed')
+    expect(ended('pytest; timeout 5 sleep 9', code), `${code}`).toBe('failed')
+    expect(ended('timeout 60 pytest | tail -5', code, '1 failed in 0.1s'), `${code}`).toBe('failed')
+    expect(ended('timeout 60 pytest', code, '', 'tests'), `${code}`).toBe('failed')
+  }
+  expect(ended('timeout 60 pytest', 1)).toBe('failed')
+  expect(ended('timeout 60 pytest', 1240)).toBe('failed')
+  expect(ended('timeout 60 pytest', 0)).toBe('passed')
+  expect(ended('timeout 60 pytest | tail -5', 0, '', 'tests')).toBe('failed')
+})
