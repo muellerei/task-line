@@ -482,6 +482,17 @@ export const register: Register = (on, options) => {
     return r
   })
 
+  // A subagent that Claude continues with `SendMessage` has no call that answers with its id, but raises `agent.spawn` with `resume`, the
+  // id and the `description` of its first start (measured: Claude Code 2.1.358). Only these, `background` and what tells a teammate or
+  // a workflow agent are read, never the prompt.
+  on('agent.spawn', async ($, e, next) => {
+    const r = await next(e)
+    const id = e.resume?.agentId
+    if (id === undefined || !e.background || e.isTeammate || e.workflow) return r
+    await noteStart($, { description: e.description }, r, 'subagent', id)
+    return r
+  })
+
   // The host reports nothing for a shell or a monitor that Claude stopped itself. Of the result only `task_id` is read.
   on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
     const r = await next(e)
