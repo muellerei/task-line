@@ -34,7 +34,7 @@ How a row is laid out: the glyph, the description, the kind and `+N` are separat
 
 In the terminal the line is drawn above the question dialog (`AskUserQuestion`). A question replaces the prompt area there, so the band is not drawn then. The desktop app keeps the band below its dialog, so nothing is added above it.
 
-Only one row is shown above the dialog: Claude Code refuses a tree with more than 12 rows around the dialog (its debug log says so), and two lists are over that. The row is the newest list. Without a list it is one row of background tasks: the first task with its kind, and `+N` for all others, at most 40 cells wide, because the host counts the tree at 40 columns there. The description gives way, with the same lower limit of 4 cells. A list and the background rows are never drawn together above the dialog.
+Only one row is shown above the dialog: Claude Code refuses a tree with more than 12 rows around the dialog (its debug log says so), and two lists are over that. The row is the newest unfinished list, the one that waits for your answer, or the newest list when all are finished. Without a list it is one row of background tasks: the first task with its kind, and `+N` for all others, at most 40 cells wide, because the host counts the tree at 40 columns there. The description gives way, with the same lower limit of 4 cells. A list and the background rows are never drawn together above the dialog.
 
 ## Terminal and desktop app
 

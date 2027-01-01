@@ -9,8 +9,13 @@ All notable changes to task-line are listed here. The format follows [Keep a Cha
 - A check that fails behind an exit code of 0 turns the line red: `pytest | tail -5`, `npm test; date`, `npm test || true`. The red comes from Claude Code's report in the result (`hiddenRunFailure`, seen with 2.1.354 to 2.1.358 and not with 2.1.327) and otherwise from the last result line of the output. Where the check is the only one and the last command, the exit code answers and the output is not read. Measured on 238 runs from the author's own transcripts of 60 days, each judged without knowing what the mod would say, and weighted: 96% of the hidden failures are found and 94% of the reds are right (the report alone finds 62%). The patterns were developed on part of these runs, so the figures are probably too good. On 64 outputs of the tools themselves no verdict was wrong, and some stayed without a result.
 - More commands count as checks: `python -m unittest`, `mypy` and `ruff`, `node --test`, `prettier --check`, `staticcheck`, `swift test` and `build`, `biome check`, `ci` and `lint`, `playwright test`, and the tools a package manager starts (`pnpm vitest`, `npm exec`, `yarn eslint`, `bunx`, `npx --no-install`, `go tool staticcheck`). `make 2>&1` and `make > log` count too, since a redirection is no longer read as part of the command.
 
+### Fixed
+
+- Yellow and red were lost while the newest list was finished and an older one was still open: above the question dialog stood `✓ Done` instead of `needs you` until the finished list was gone. Both now go to the newest unfinished list. Seen in the terminal with Claude Code 2.1.358: `Done` first, `needs you` about 20 seconds later.
+
 ### Changed
 
+- The band shows the newest unfinished lists first and gives the places that are left to the newest finished ones, so an unfinished list no longer disappears behind two finished ones. With two unfinished lists a third one that finishes is not seen.
 - A check that a package manager starts is named after the tool: `npx vitest` shows as `vitest failed`.
 - The mod now reads the output of a check whose exit code can hide a failure. It keeps nothing of it. See Privacy in the README.
 

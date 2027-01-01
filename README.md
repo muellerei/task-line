@@ -110,14 +110,14 @@ A value outside the allowed range is set to the nearest allowed one. If `joinSec
 Three things to say to Claude, each shows one state of the line:
 
 1. "Make a todo list with three tasks for this change and start the first one." The line shows the task in progress, `0/3`, and the bar grows as tasks are finished.
-2. "Run `npm test` in a folder that has no `package.json`, as the only command." The newest list turns red and names the check (`npm test failed`). A command that ends with `echo` or `|| true` exits with 0, and then only a failure that the output still shows counts.
+2. "Run `npm test` in a folder that has no `package.json`, as the only command." The newest unfinished list turns red and names the check (`npm test failed`). A command that ends with `echo` or `|| true` exits with 0, and then only a failure that the output still shows counts.
 3. "Ask me a question with the question tool." The line turns yellow with `needs you` above the dialog.
 
 ## Troubleshooting
 
 - **No line.** Ask Claude to "make a todo list with three tasks": if it answers that it has no todo tool, there is nothing for the line to read (see [Requirements](#requirements)). If it does have the tool, the usual reason is that Claude keeps no list for the work at hand: the line shows only the list Claude writes, it moves only when Claude changes a task's status, and the lists and the red of a failed check ignore what a subagent does. A short question or a single step makes no list. Ask for one at the start, or tell Claude in your `CLAUDE.md` to keep a todo list for work with several steps. Mods need Claude Code 2.1.287 or later. Run `/reload-plugins`, then `claude plugin validate` on the plugin folder. A finished list goes away after the time `lingerSeconds` sets, a list you closed with `×` comes back with the next change to it, and `/task-line` may have hidden the line (it says `Task line hidden.` or `Task line shown.`).
 - **No red after a failed command.** Only a check counts. Where another command follows it in the line, as in `npm test | tail`, the failure has to be reported by Claude Code or show in the output. A finished list is never red, and a command refused by you or by a hook is no failure.
-- **Only one list above a question.** Claude Code refuses a larger tree around the dialog, so the newest list is shown there.
+- **Only one list above a question.** Claude Code refuses a larger tree around the dialog, so one list is shown there: the newest unfinished one, or the newest one when all are finished.
 - **The bar wraps or looks cut.** Report the width of the window and whether it is the terminal or the desktop app.
 
 ## Support
@@ -149,7 +149,7 @@ Claude Code leaves its task tools out on newer models because they keep track of
 
 ## Failing checks
 
-A failing test or build command turns the newest list red (a list that is already finished is never red) and names the check (`npm test failed`). These count:
+A failing test or build command turns the newest unfinished list red (a finished list is never red) and names the check (`npm test failed`). These count:
 
 | Program | Counts with |
 | --- | --- |
@@ -179,12 +179,12 @@ A failing test or build command turns the newest list red (a list that is alread
 - When such a line ends with an error and the output says that its only check passed, something else failed: no red, and a red of that check goes.
 - The line does not understand a `#` comment and reads a `<<` inside quotes as a here document, which only changes what it shows. Examples in [How a command is read](docs/failing-checks.md).
 - The line goes back when the same check passes again (other arguments are fine), when a line that passed ran all the checks of the failure, or when the list changes: a task moves on, a task is added or one is removed.
-- A question to you (yellow) wins over a failed check.
+- A question to you (yellow) wins over a failed check. Both go to the newest unfinished list, also when a newer list is finished.
 
 ## Behavior and limits
 
 - The lists belong to the session: `/clear`, `/resume` and `/branch` start with none, a reload of the mod keeps them.
-- At most two lists are drawn in the band, the newest ones, and at most two background rows come in addition. A third active list is kept, but not shown. Above a question dialog in the terminal only one row is drawn: the newest list, or one background row (the first task, with `+N` for the others) when there is no list. The desktop app keeps the band below its dialog.
+- At most two lists are drawn in the band: the newest unfinished ones, and the newest finished ones where places are left. So with two unfinished lists a third one that finishes is not seen. At most two background rows come in addition. A list that is not drawn is kept. Above a question dialog in the terminal only one row is drawn: the newest unfinished list (the newest list when all are finished), or one background row (the first task, with `+N` for the others) when there is no list. The desktop app keeps the band below its dialog.
 - The end of a background task is read from a text of the host that is not documented. If it does not come, or comes in another form, the row stays until the answer ends, also the row of a short task that would otherwise never have been seen. On Claude Code 2.1.287 it does not come.
 - A shell or a monitor that a subagent in the foreground starts has no row, since it ends with that subagent. Versions without a mark for this on a monitor (measured: 2.1.314 and 2.1.327) show a row for the monitor until the answer ends.
 - A subagent that waits for its own background work has no row, its shell has one. When it goes on, it shows again with the end of the next answer. A subagent that ends while a subagent of its own still runs can stay until the answer ends.
@@ -234,7 +234,7 @@ A test fails when a hook on another event, or on another door of the session, is
 | Background tasks shown | 2, the rest as `+N` | `SHOWN_MAX` (`background.ts`) | `register.test.tsx`, the tests for three and four tasks |
 | Description of a background task in a narrow band | dropped whole under 4 cells, never shown as an ellipsis alone; the kind is cut only when it does not fit even alone, to one cell at least; `+N` is never cut | `LABEL_MIN` (`background.ts`) | `boundaries.test.tsx`, the tests for the room of the description; `units.test.ts`, the `labelIn` and `rowShapeOf` tests |
 | Width of the row of background tasks above a question dialog | 40 cells with the glyph, because the host counts the tree there at 40 columns | `DIALOG_COLUMNS` (`register.tsx`) | `dialog.test.tsx`, the tests for the 40 columns |
-| Lists drawn in the band | 2 | `MAX_LISTS` (`register.tsx`) | `boundaries.test.tsx`, the test for two lists; the background rows come on top of the two |
+| Lists drawn in the band | 2, unfinished ones first | `MAX_LISTS` (`register.tsx`), `pickShown` (`lists.ts`) | `boundaries.test.tsx`, the test for two lists, and `register.test.tsx`, the tests for open and finished lists; the background rows come on top of the two |
 | Settings `lingerSeconds` and `joinSeconds` | 0 to 120 seconds, a value outside is set to the nearest | `SETTING_MAX_SECONDS` (`config.ts`) | `units.test.ts`, the `settingToMs` test |
 
 Wide characters such as CJK or emoji count as two cells. Neither the bar nor the percent shows a finished list before the list is finished (199 of 200 is 99%), and both show something as soon as one task is done.
