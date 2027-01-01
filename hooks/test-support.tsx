@@ -18,6 +18,9 @@ export const mountBand = ($: TestEngine, surface: 'terminal' | 'desktop' = 'term
 // A tool call as a test says it: plain data. The engine's input type for it is wider than a test needs.
 export const call = ($: TestEngine, input: object) => $.tool.call(input as never)
 
+// One item of a claude-mem list, as the tool call says it.
+export const item = ($: TestEngine, list: string, task: string, status: string) => call($, { tool: WORK_STATE, list, fields: { task, status } })
+
 export const runCommand = ($: TestEngine, command: string) => $.command.run({ command, args: '' } as never)
 
 type ToolCall = { tool: string; agentId?: string; command?: string; [key: string]: unknown }

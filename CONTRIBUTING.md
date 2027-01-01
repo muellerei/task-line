@@ -38,7 +38,7 @@ Not sure about any of it? Open the pull request anyway and we'll sort it out tog
 
 ## Things to talk about first
 
-task-line is a small, simple helper, and it reads little: the tool calls Claude makes, the description of a continued subagent, the task list of Claude Code in a resumed session, the output of a check whose exit code can hide a failure, the end of an answer and the host's notice that a background task ended (see Privacy in the README for the full list, including what reaches the mod from the message queue). No files, no network, and nothing of what you type is kept. That is on purpose. If you have an idea that would change that, or make it a lot bigger, tell me first. It doesn't mean the idea is unwelcome. A good idea can change my mind, so open an issue or a discussion and let's talk.
+task-line is a small, simple helper, and it reads little: the tool calls Claude makes, the description of a continued subagent, the task list of Claude Code, which it asks for in every session, the output of a check whose exit code can hide a failure, the end of an answer and the host's notice that a background task ended (see Privacy in the README for the full list, including what reaches the mod from the message queue). No files, no network, and nothing of what you type is kept. That is on purpose. If you have an idea that would change that, or make it a lot bigger, tell me first. It doesn't mean the idea is unwelcome. A good idea can change my mind, so open an issue or a discussion and let's talk.
 
 If you find something that could be used to attack the mod, please don't post it in public. Use the repository's private security report instead (the Security tab, "Report a vulnerability").
 

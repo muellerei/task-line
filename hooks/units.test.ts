@@ -1233,3 +1233,23 @@ test('readingOf: a command line made to cost time is read in time', () => {
     expect(Date.now() - started, line.slice(0, 20)).toBeLessThan(500)
   }
 })
+
+// A run whose tests all passed and that failed all the same: the coverage below its limit, an error outside any test. The lines are
+// printed as the tools print them, around the line with the tests that passed.
+const FAILED_ALL_THE_SAME: [string, string][] = [
+  ['vitest coverage', '      Tests  1 passed (1)\n   Start at  10:00:00\nERROR: Coverage for functions (33.33%) does not meet global threshold (99%)'],
+  ['vitest unhandled error', ' Test Files  1 passed (1)\n      Tests  2 passed (2)\n     Errors  1 error\n   Start at  10:00:00'],
+  [
+    'jest coverage',
+    'Jest: Coverage for functions (50%) does not meet "global" threshold (99%)\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total\nSnapshots:   0 total\nRan all test suites.',
+  ],
+  ['node coverage', 'ℹ pass 1\nℹ fail 0\nℹ duration_ms 43.9\nℹ Error: 50.00% function coverage does not meet threshold of 99%.\nℹ start of coverage report'],
+]
+
+test('resultOf: a run that failed with every test passed is failed, until a new run passes', () => {
+  for (const [tool, text] of FAILED_ALL_THE_SAME) {
+    expect(resultOf(text), tool).toBe('failed')
+    expect(resultOf(`${text}\n4 passed in 0.1s`), `${tool}, then another run`).toBe('passed')
+    expect(resultOf(`${text}\nTest Suites: 1 passed, 1 total\nTests:       1 passed, 1 total`), `${tool}, then jest`).toBe('passed')
+  }
+})

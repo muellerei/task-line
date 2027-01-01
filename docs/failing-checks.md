@@ -39,13 +39,13 @@ A command that you interrupted, that ran into its timeout, that was started in t
 
 ## When the exit code is 0 and a check failed
 
-The exit code of a line is that of its last command, so `pytest | tail -5` exits with the code of `tail`. Where the check is the only one of the line and its last command, and no single `&` runs commands side by side, the exit code answers and the output is not read. Everywhere else:
+The exit code of a line is that of its last command, so `pytest | tail -5` exits with the code of `tail`. Where the check is the only check of the line and also its last command, and no single `&` runs commands side by side, the exit code answers and the output is not read. A failure that Claude Code reports counts there too. Everywhere else:
 
 - **Claude Code's report.** From 2.1.334 on (measured) a `Bash` result can carry `hiddenRunFailure` with `tests` or `other` when the host finds a failure in the printed text. Both make the run failed. Any other value is ignored. The field is marked as internal in the host's types, so it may change.
 - **The output.** The last line that tells a result counts, colour codes aside. With commands side by side any failure counts, since the results come in no order.
-- **A change in between.** When a command between the first and the last check changes files (`cp`, `mv`, `patch`, `sed -i`, a script run by `python`, `node`, `perl` or `ruby`, `git checkout`, `restore`, `reset`, `stash`, `apply`, `revert` or `switch`), the runs are about different code. The last result in the output then counts, also against the report of the host.
+- **A change in between.** When a command after a check changes files (`cp`, `mv`, `patch`, `sed -i`, a script run by `python`, `node`, `perl` or `ruby`, `git checkout`, `restore`, `reset`, `stash`, `apply`, `revert` or `switch`) and every check that ran before it runs again after it, the runs are about different code. The last result in the output then counts, also against the report of the host.
 - **Otherwise** the host's report counts as a failure; without one the last result, and without a result line the exit code.
-- **A line that ends in an error** while the output says passed: with one check something else failed, so the check counts as passed. With several checks the error stands, since it may come from one of them.
+- **A line that ends in an error** while the output says passed: with one check nothing is decided, since something else may have failed or the check in a way the output does not tell. There is no new red, and a red that is there stays. With several checks the error stands, since it may come from one of them.
 
 Lines the mod reads as a result:
 
@@ -67,6 +67,8 @@ Lines the mod reads as a result:
 
 A test file that did not load (`Test Files  1 failed`) or a coverage below its limit, printed right above the passed tests, counts as failed. Playwright prints its failed tests first, so its `1 passed` after a `1 failed` does not take the failure away.
 
+A run can fail with every test passed, and counts as failed: a missed coverage (`ERROR: Coverage for ...` in vitest, `Jest: Coverage for ...`, which jest prints above its passed tests, and `ℹ Error: ... coverage does not meet threshold` in node) and an error outside any test (`Errors  1 error` in vitest). Measured with vitest 5.1.2, jest 30.5.2 and node 24.15.0.
+
 ### What this does not see
 
 - An output that no longer shows the failure: `| head -3`, `| grep -c .`, `> /dev/null`, or a `tail` that cuts off a summary.
@@ -74,4 +76,4 @@ A test file that did not load (`Test Files  1 failed`) or a coverage below its l
 - A tool whose result lines the mod does not know (`gradle`, `mvn`, `dotnet` and `phpunit` were not measured): only the host's report counts.
 - A test that fails and another that passes after it, in one line: the last result says passed, unless the host reports the failure.
 - A printed log with a result line in it, in the same line as a check, can turn the line red.
-- A change in between is told by the command, not by what it did: a `node` script that changes nothing counts as a change, and so does a repeated check of another program.
+- A change in between is told by the command, not by what it did: a `node` script that changes nothing counts as a change.

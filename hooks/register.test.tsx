@@ -11,6 +11,7 @@ import {
   engine,
   failedRun,
   has,
+  item,
   mountBand,
   notifications,
   runCommand,
@@ -550,8 +551,7 @@ test('the button of one list hides that list and leaves the other', async ($, on
   engine(on)
   answerOk(on)
   const band = await mountBand($, 'desktop')
-  const write = (list: string, task: string) =>
-    call($, { tool: 'mcp__plugin_claude-mem_mcp-search__work_state_write', list, fields: { task, status: 'doing' } })
+  const write = (list: string, task: string) => item($, list, task, 'doing')
   const has = async (text: string) => (await band.find({ text })) !== undefined
 
   await write('alpha', 'First job')
@@ -604,8 +604,7 @@ test('a finished list that has faded is forgotten, the next item of that list st
   engine(on)
   answerOk(on)
   const band = await mountBand($, 'terminal')
-  const write = (list: string, task: string, status: string) =>
-    call($, { tool: 'mcp__plugin_claude-mem_mcp-search__work_state_write', list, fields: { task, status } })
+  const write = (list: string, task: string, status: string) => item($, list, task, status)
   const has = async (text: string) => (await band.find({ text })) !== undefined
 
   await write('release', 'Tag it', 'done')
@@ -617,9 +616,6 @@ test('a finished list that has faded is forgotten, the next item of that list st
   expect(await has('0/1')).toBe(true)
   expect(await has('1/2')).toBe(false)
 })
-
-// One item of a claude-mem list, as the tool call says it.
-const item = ($: TestEngine, list: string, task: string, status: string) => call($, { tool: WORK_STATE, list, fields: { task, status } })
 
 test('lingerSeconds sets how long a finished list stays', { options: { lingerSeconds: 5 } }, async ($, on) => {
   const clock = mock.clock(on)
@@ -1365,12 +1361,15 @@ test('a marked line with two checks says check failed, and one of them passing a
   expect(await has(band, 'check failed')).toBe(true)
 })
 
-test('a mark changes nothing without a check, from a subagent, for a background start, or with a value the mod does not know', async ($, on) => {
+test('a mark and the text change nothing without a check, from a subagent or for a background start, nor does an unknown mark', async ($, on) => {
   const { band, run } = await checkSetup($, on)
-  await run('cat old.log | tail -5', marked('tests'))
-  await run('pytest | tail -5', marked('tests'), { agentId: 'a1' })
-  await run('pytest | tail -5', marked('tests'), { run_in_background: true })
-  await run('pytest | tail -5', { text: 'ok', result: { hiddenRunFailure: 'tests', backgroundTaskId: 'b1' } })
+  const failure = '1 failed in 0.1s'
+  for (const answer of [marked('tests'), printed(failure)]) {
+    await run('cat old.log | tail -5', answer)
+    await run('pytest | tail -5', answer, { agentId: 'a1' })
+    await run('pytest | tail -5', answer, { run_in_background: true })
+    await run('pytest | tail -5', { ...answer, result: { ...answer.result, backgroundTaskId: 'b1' } })
+  }
   for (const odd of [1, true, '', 'Tests']) await run('pytest | tail -5', marked(odd))
   expect(await has(band, '✕')).toBe(false)
   expect(await has(band, '0/2')).toBe(true)
@@ -1395,17 +1394,6 @@ test('a mark stays a failure when the text ends with a pass', async ($, on) => {
 test('of a very long output, of which only the start arrives, nothing is read', async ($, on) => {
   const { band, run } = await checkSetup($, on)
   await run('pytest | tail -5000', printed('<persisted-output>\n1 failed in 0.1s'))
-  expect(await has(band, '✕')).toBe(false)
-  expect(await has(band, '0/2')).toBe(true)
-})
-
-test('the text changes nothing without a check, from a subagent or for a background start', async ($, on) => {
-  const { band, run } = await checkSetup($, on)
-  const failure = '1 failed in 0.1s'
-  await run('cat old.log', printed(failure))
-  await run('pytest | tail -5', printed(failure), { agentId: 'a1' })
-  await run('pytest | tail -5', printed(failure), { run_in_background: true })
-  await run('pytest | tail -5', { text: failure, result: { backgroundTaskId: 'b1' } })
   expect(await has(band, '✕')).toBe(false)
   expect(await has(band, '0/2')).toBe(true)
 })
@@ -1465,13 +1453,25 @@ test('a command that changes no file between two runs leaves the mark of the hos
   expect(await has(band, 'pytest failed')).toBe(true)
 })
 
-test('after a check passed, an exit code of another command is no red and takes the red of the check away', async ($, on) => {
+// What the tool answers for a line that ran and exited with 1, printing `text`.
+const broken = (text: string) => ({ result: {}, isError: true, text: `Exit code 1\n${text}` })
+
+test('an exit error behind a passed check is not decidable: no new red, and a red that is there stays', async ($, on) => {
   const { band, run } = await checkSetup($, on)
-  const broken = (text: string) => ({ result: {}, isError: true, text: `Exit code 1\n${text}` })
+  await run('npm test && ./deploy', broken('4 passed in 0.1s\nboom'))
+  expect(await has(band, '✕')).toBe(false)
   await run('npm test', broken('boom'))
   expect(await has(band, 'npm test failed')).toBe(true)
   await run('npm test && ./deploy', broken('4 passed in 0.1s\nboom'))
+  expect(await has(band, 'npm test failed')).toBe(true)
+  await run("npm test | tail -1; sed -i '' s/a/b/ x.js; npm test && ./deploy", broken('1 failed in 0.1s\n4 passed in 0.1s'))
+  expect(await has(band, 'npm test failed')).toBe(true)
+  await run('npm test')
   expect(await has(band, '✕')).toBe(false)
+})
+
+test('after a check behind another command, an exit error is a failure where the output shows none or a failed one', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
   await run('npm test && ./deploy', broken('1 failed in 0.1s'))
   expect(await has(band, 'npm test failed')).toBe(true)
   await run('npm test')
@@ -1626,15 +1626,18 @@ const hostTask = (id: number, status: string) => ({ id: String(id), subject: `Ta
 type HostTask = ReturnType<typeof hostTask>
 
 // A host that keeps `tasks`: TaskCreate and TaskUpdate change them, TaskList answers them and counts its calls.
-const hostSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], tasks: HostTask[]) => {
-  mock.clock(on)
+// With `gate`, TaskList answers only once it resolves, with the tasks as they were when it was called.
+const hostSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], tasks: HostTask[], gate?: Promise<void>) => {
+  const clock = mock.clock(on)
   engine(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   const calls = { list: 0 }
-  answering(on, e => {
+  answering(on, async e => {
     if (e.tool === 'TaskList') {
       calls.list++
-      return { result: { tasks: [...tasks] }, text: 'ok' }
+      const listed = tasks.map(task => ({ ...task }))
+      await gate
+      return { result: { tasks: listed }, text: 'ok' }
     }
     if (e.tool === 'TaskCreate') {
       const task = hostTask(tasks.length + 1, 'pending')
@@ -1649,7 +1652,7 @@ const hostSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], task
   const start = () => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   const create = () => call($, { tool: 'TaskCreate', subject: `Task ${tasks.length + 1}`, description: '', activeForm: '' })
   const update = (id: number, status: string) => call($, { tool: 'TaskUpdate', taskId: String(id), status })
-  return { band, calls, start, create, update }
+  return { band, clock, calls, start, create, update }
 }
 const resumed = () => [hostTask(1, 'completed'), hostTask(2, 'in_progress'), hostTask(3, 'pending')]
 
@@ -1811,3 +1814,113 @@ test('a refused agent.spawn adds no row', async ($, on) => {
   expect(await spawn()).toEqual({ deny: 'no' })
   expect(await rowTexts(band)).toEqual([])
 })
+
+test('after a change, a pass of another check does not replace the failed run before it', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  await run('pytest | tail -1; python x.py; ruff check . | tail -1', marked('tests', '1 failed in 0.1s\nAll checks passed!'))
+  expect(await has(band, 'check failed')).toBe(true)
+})
+
+test('after a change, the last result counts once every check that ran before it ran again', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  const again = 'pytest | tail -1; ruff check . | tail -1; python x.py; ruff check . | tail -1'
+  await run(again, marked('tests', FAILED_THEN_PASSED))
+  expect(await has(band, 'check failed')).toBe(true)
+  await run('pytest')
+  await run('ruff check .')
+  await run(`${again}; pytest | tail -1`, marked('tests', FAILED_THEN_PASSED))
+  expect(await has(band, '✕')).toBe(false)
+})
+
+// TaskList can be slow, for a hook of another mod or of the settings on it. `slow` is a host whose answer waits for `release`.
+const slowSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], tasks: HostTask[]) => {
+  let release = () => {}
+  const gate = new Promise<void>(resolve => (release = resolve))
+  const host = await hostSetup($, on, tasks, gate)
+  return { ...host, release }
+}
+
+test('a TaskCreate that comes while the first one waits for TaskList is not lost', async ($, on) => {
+  const { band, clock, calls, create, release } = await slowSetup($, on, resumed())
+  const first = create()
+  await clock.advance(0)
+  const second = create()
+  await clock.advance(0)
+  release()
+  await Promise.all([first, second])
+  expect(await has(band, '1/5')).toBe(true)
+  expect(calls.list).toBe(1)
+})
+
+test('a TaskUpdate that comes while the first one waits for TaskList is not lost', async ($, on) => {
+  const { band, clock, calls, update, release } = await slowSetup($, on, resumed())
+  const first = update(2, 'completed')
+  await clock.advance(0)
+  const second = update(3, 'in_progress')
+  await clock.advance(0)
+  release()
+  await Promise.all([first, second])
+  expect(await has(band, '2/3')).toBe(true)
+  expect(await has(band, 'Task 3')).toBe(true)
+  expect(calls.list).toBe(1)
+})
+
+test('a TaskCreate that comes while the start waits for TaskList is not lost', async ($, on) => {
+  const { band, clock, calls, start, create, release } = await slowSetup($, on, resumed())
+  const started = start()
+  await clock.advance(0)
+  const created = create()
+  await clock.advance(0)
+  release()
+  await Promise.all([started, created])
+  expect(await has(band, '1/4')).toBe(true)
+  expect(calls.list).toBe(1)
+})
+
+test('a change by TodoWrite waits for the takeover that runs, and comes after it', async ($, on) => {
+  const { band, clock, start, release } = await slowSetup($, on, resumed())
+  const started = start()
+  await clock.advance(0)
+  const written = call($, { tool: 'TodoWrite', todos: [todo('Newer', 'in_progress')] })
+  await clock.advance(0)
+  release()
+  await Promise.all([started, written])
+  expect(await has(band, '0/1')).toBe(true)
+  expect(await has(band, 'Newer')).toBe(true)
+})
+
+test('a TaskList that does not answer holds a call for 2 seconds and no longer, and its late answer is dropped', async ($, on) => {
+  const { band, clock, create, release } = await slowSetup($, on, resumed())
+  let isAnswered = false
+  const first = create().then(() => (isAnswered = true))
+  await clock.advance(1_999)
+  expect(isAnswered).toBe(false)
+  await clock.advance(1)
+  await first
+  expect(await has(band, '0/1')).toBe(true)
+  await create()
+  expect(await has(band, '0/2')).toBe(true)
+  release()
+  await clock.advance(0)
+  expect(await has(band, '0/2')).toBe(true)
+})
+
+test('a TaskUpdate of a task the host does not list leaves the lines tasks as they are', async ($, on) => {
+  const tasks = [hostTask(1, 'pending')]
+  const { band, start, update } = await hostSetup($, on, tasks)
+  await start()
+  await call($, { tool: 'TodoWrite', todos: [todo('Mine', 'in_progress')] })
+  await update(9, 'completed')
+  expect(await has(band, 'Mine')).toBe(true)
+  expect(await has(band, '0/1')).toBe(true)
+})
+
+test(
+  'a TaskUpdate that finishes the last task after /resume shows the finished list, whatever the join time',
+  { options: { joinSeconds: 0 } },
+  async ($, on) => {
+    const { band, update } = await hostSetup($, on, [hostTask(1, 'completed'), hostTask(2, 'in_progress')])
+    await update(2, 'completed')
+    expect(await has(band, '2/2')).toBe(true)
+  },
+)

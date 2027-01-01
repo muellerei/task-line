@@ -115,7 +115,7 @@ Three things to say to Claude, each shows one state of the line:
 
 ## Troubleshooting
 
-- **No line.** Ask Claude to "make a todo list with three tasks": if it answers that it has no todo tool, there is nothing for the line to read (see [Requirements](#requirements)). If it does have the tool, the usual reason is that Claude keeps no list for the work at hand: the line shows only the list Claude writes, it moves only when Claude changes a task's status, and the lists and the red of a failed check ignore what a subagent does. A short question or a single step makes no list. Ask for one at the start, or tell Claude in your `CLAUDE.md` to keep a todo list for work with several steps. Mods need Claude Code 2.1.287 or later. Run `/reload-plugins`, then `claude plugin validate` on the plugin folder. A finished list goes away after the time `lingerSeconds` sets, a list you closed with `×` comes back with the next change to it, and `/task-line` may have hidden the line (it says `Task line hidden.` or `Task line shown.`).
+- **No line.** Ask Claude to "make a todo list with three tasks": if it answers that it has no todo tool, there is nothing for the line to read (see [Requirements](#requirements)). If it does have the tool, the usual reason is that Claude keeps no list for the work at hand: the line shows only the list Claude writes, it moves only when Claude changes a task's status, and the lists and the red of a failed check ignore what a subagent does (its tasks can show later, see [What it reads](#what-it-reads)). A short question or a single step makes no list. Ask for one at the start, or tell Claude in your `CLAUDE.md` to keep a todo list for work with several steps. Mods need Claude Code 2.1.287 or later. Run `/reload-plugins`, then `claude plugin validate` on the plugin folder. A finished list goes away after the time `lingerSeconds` sets, a list you closed with `×` comes back with the next change to it, and `/task-line` may have hidden the line (it says `Task line hidden.` or `Task line shown.`).
 - **No red after a failed command.** Only a check counts. Where another command follows it in the line, as in `npm test | tail`, the failure has to be reported by Claude Code or show in the output. A finished list is never red, and a command refused by you or by a hook is no failure.
 - **Only one list above a question.** Claude Code refuses a larger tree around the dialog, so one list is shown there: the newest unfinished one, or the newest one when all are finished.
 - **The bar wraps or looks cut.** Report the width of the window and whether it is the terminal or the desktop app.
@@ -126,13 +126,13 @@ Report problems and ideas as issues at https://github.com/muellerei/task-line/is
 
 ## What it reads
 
-The lists are filled from tool calls Claude already makes, so they need no extra instruction in the prompt. In a resumed session the mod also asks Claude Code for its task list. The rows of background tasks come from tool calls as well, and from the host: its `agent.spawn` event when a subagent is continued, its `Stop` event and its notification that a task ended.
+The lists are filled from tool calls Claude already makes, so they need no extra instruction in the prompt. The rows of background tasks come from tool calls as well, and from the host: its `agent.spawn` event when a subagent is continued, its `Stop` event and its notification that a task ended.
 
 | Source | Use |
 | --- | --- |
 | `TodoWrite` | one list, replaced on each call |
 | `TaskCreate`, `TaskUpdate` | one list, items added and changed |
-| `TaskList` (the mod calls it itself) | the tasks Claude Code already keeps, once a session: at its start, or else at the first `TaskCreate` or `TaskUpdate`, and again when a `TaskUpdate` names a task the line does not hold. Taken over when an open task is among them |
+| `TaskList` (the mod calls it itself) | the tasks Claude Code already keeps. Asked once in every session, at its start or else at the first `TaskCreate` or `TaskUpdate`, and again when a `TaskUpdate` names a task the line does not hold. Taken over: at the start when a task is open, for a `TaskCreate` when a task besides the new one is open, for a `TaskUpdate` when the list holds the changed task |
 | `work_state_write` (the to-do list tool of [claude-mem](https://github.com/thedotmack/claude-mem), which task-line is not affiliated with, or any MCP tool of that name) | one list per `list`, items from `fields.task` and `fields.status` |
 | `update_plan` (the task list of the desktop app's Code tab) | one list, replaced by `items`, moved on by `advance`, `done` and `start`; the turn's `wrap_up` finishes it |
 | `Bash`, `Agent`, `Monitor` | a row when the call starts a background task: the `description` of the input, and from the result the id of the task and whether it ends with the answer of its caller. For `Bash` the `command`, only to compare the two |
@@ -143,7 +143,7 @@ The lists are filled from tool calls Claude already makes, so they need no extra
 
 A kind the mod does not know is shown as the host sent it, cut at 12 characters. A description is cut at 200 characters like a task name. Scheduled wake-ups and cron jobs do not count: they wait, they do not run. A row that a call started says `monitor` for a task of the `Monitor` tool. The `Stop` of the host names it `monitor` with Claude Code 2.1.358 and `shell` with 2.1.327, so the kind in the row can change when the answer ends. What kind a monitor of an MCP server, such as the live updates of a published page, comes as was not checked.
 
-Calls that were refused and calls that failed are ignored. Calls from subagents are ignored for the lists and the red of a failed check; for the rows of background tasks they count, when a task starts and when it is stopped. Of `work_state_write` the mod sees only the inputs of Claude's calls and whether a call was refused or failed, never what the tool stores or returns.
+Calls that were refused and calls that failed are ignored. Calls from subagents are ignored for the lists and the red of a failed check; for the rows of background tasks they count, when a task starts and when it is stopped. Subagents use the same task list as Claude (measured with Claude Code 2.1.358), so a task of theirs shows once the line takes over the host's list: after `--resume` or `/resume`, or when Claude itself changes a task the line does not hold. Of `work_state_write` the mod sees only the inputs of Claude's calls and whether a call was refused or failed, never what the tool stores or returns.
 
 Claude Code leaves its task tools out on newer models because they keep track of multi-step work without a written checklist (Claude Code's documentation, [Task tool availability](https://code.claude.com/docs/en/tools-reference#task-tool-availability)). With `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` Claude keeps the list with `TaskCreate` and `TaskUpdate`, and `TodoWrite` only with `CLAUDE_CODE_ENABLE_TASKS=0`. A `work_state_write` tool can come with instructions that make Claude keep its lists there instead of with the built-in tools, and the line reads those lists too.
 
@@ -177,8 +177,7 @@ A failing test or build command turns the newest unfinished list red (a finished
 - Any other failing command (a `grep` with no match for one) never counts, and neither does a command run by a subagent.
 - A command that you interrupted, that ran into its timeout or that was started in the background does not count either, and neither turns the line red nor clears it.
 - A line that runs several checks (`npm run build && npm test`) fails as `check failed`: the line cannot tell which of them failed.
-- A check that is not the only one or not the last command (`npm test | tail -5`, `pytest; date`, `npm test || true`) can fail behind an exit code of 0. Then the red comes from Claude Code, which reports such a failure in the result, and otherwise from the last line of the output that tells a result. An output that no longer shows the failure is not recognised, for example when `tail` cuts off the summary of `node --test`. A line that fails first and passes later can turn red, when Claude Code reports the first failure and no file changed in between. [How a command is read](docs/failing-checks.md) has the details.
-- When such a line ends with an error and the output says that its only check passed, something else failed: no red, and a red of that check goes.
+- A check that is not the only one or not the last command (`npm test | tail -5`) can fail behind an exit code of 0. Then the red comes from what Claude Code reports and what the output says. What is not recognised, and when nothing is decided, is in [How a command is read](docs/failing-checks.md#when-the-exit-code-is-0-and-a-check-failed).
 - The line does not understand a `#` comment and reads a `<<` inside quotes as a here document, which only changes what it shows. Examples in [How a command is read](docs/failing-checks.md).
 - The line goes back when the same check passes again (other arguments are fine), when a line that passed ran all the checks of the failure, or when the list changes: a task moves on, a task is added or one is removed.
 - A question to you (yellow) wins over a failed check. Both go to the newest unfinished list, also when a newer list is finished.
@@ -186,7 +185,7 @@ A failing test or build command turns the newest unfinished list red (a finished
 ## Behavior and limits
 
 - The lists belong to the session: `/clear` starts with none, a reload of the mod keeps them.
-- A session resumed with `--resume` shows the task list of `TaskCreate` and `TaskUpdate` at its start, as Claude Code counts it. After `/resume` inside a session the line comes back with the first change Claude makes to a task. Finished lists are not brought back, and after `/branch` or `--fork-session` the host's list is empty. A `work_state_write` list stays empty until Claude writes a task of it, since other sessions change those lists and a kept copy would be wrong.
+- A session resumed with `--resume` shows the task list of `TaskCreate` and `TaskUpdate` at its start, as Claude Code counts it. After `/resume` inside a session the line comes back with the first change Claude makes to a task. Finished lists are not brought back, and after `/branch` or `--fork-session` the host's list is empty. A `work_state_write` list stays empty until Claude writes a task of it, since other sessions change those lists and a kept copy would be wrong. While the mod waits for the host's list, other changes to the task list wait with it, for 2 seconds at most; a later answer is not used.
 - At most two lists are drawn in the band: the newest unfinished ones, and the newest finished ones where places are left. So with two unfinished lists a third one that finishes is not seen. At most two background rows come in addition. A list that is not drawn is kept. Above a question dialog in the terminal only one row is drawn: the newest unfinished list (the newest list when all are finished), or one background row (the first task, with `+N` for the others) when there is no list. The desktop app keeps the band below its dialog.
 - The end of a background task is read from a text of the host that is not documented. If it does not come, or comes in another form, the row stays until the answer ends, also the row of a short task that would otherwise never have been seen. On Claude Code 2.1.287 it does not come.
 - A shell or a monitor that a subagent in the foreground starts has no row, since it ends with that subagent. Versions without a mark for this on a monitor (measured: 2.1.314 and 2.1.327) show a row for the monitor until the answer ends.
@@ -214,7 +213,7 @@ A test fails when a hook on another event, or on another door of the session, is
   - of a `TaskStop` result the `task_id`, not the `command` in it
   - of a `TaskCreate` result the id of the new task
   - of a `TaskUpdate` result whether it succeeded
-  - of the `TaskList` result the id, the subject and the status of each task. The mod makes this call itself, with no input
+  - of the `TaskList` result the id, the subject and the status of each task. The mod makes this call itself, with no input, in every session
   - of every result whether the call was refused or failed
 - Where a command is a check and another command can hide its exit code, the mod reads the output of the call, looks for the last line that tells a result, and keeps nothing of it. The output of other commands is not read.
 - Of the input of `Bash`, `Agent` and `Monitor` it reads the `description` for the row, and of `Bash` the `command`. The `prompt` of `Agent` and the `command` of `Monitor` come with the call and are not read or kept for the rows.
@@ -234,6 +233,7 @@ A test fails when a hook on another event, or on another door of the session, is
 | Task subject, and the description of a background task | cut at 200 characters | `SUBJECT_MAX` (`cells.ts`) | `units.test.ts`, the `plain` test and the `itemsOf` cut test |
 | List name | cut at 60 characters | `LIST_MAX` (`cells.ts`) | `boundaries.test.tsx`, the `work_state_write` name test |
 | Tasks in a list | 500 | `MAX_TASKS` (`lists.ts`) | `units.test.ts` and `boundaries.test.tsx`, the `put` tests |
+| Wait for `TaskList` | 2 seconds, then the line goes on without the answer | `TASK_LIST_MS` (`register.tsx`) | `register.test.tsx`, the test for a `TaskList` that does not answer |
 | Lists kept | the 20 newest, and the 20 latest closes | `MAX_KEPT_LISTS` (`lists.ts`) | `units.test.ts` and `boundaries.test.tsx`, the `put` tests; `register.test.tsx`, the two tests of the closes |
 | Kind of a background task | cut at 12 characters | `TYPE_MAX` (`cells.ts`) | `units.test.ts`, the `itemsOf` cut test |
 | Background tasks shown | 2, the rest as `+N` | `SHOWN_MAX` (`background.ts`) | `register.test.tsx`, the tests for three and four tasks |
