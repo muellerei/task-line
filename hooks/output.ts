@@ -1,5 +1,6 @@
-// The verdict on a finished run of a check: did it fail or pass. The exit code answers where the check is the last command of the
-// line. Elsewhere, as behind a pipe, it is the code of another command, and what the host and the output say counts.
+// The verdict on a finished run of a check: did it fail or pass, or does it not tell. The exit code answers only where the check is
+// the only check of the line and also its last command, and nothing runs beside it; the host's report of a failure counts there too.
+// Elsewhere, as behind a pipe, the code is another command's, and what the host and the output say counts.
 
 import { readingOf } from './shell'
 
@@ -50,6 +51,10 @@ const FAILED = [
   /^\d+ examples?, [1-9]\d* failure/, // rspec
   /^\d+ examples?, .*\b[1-9]\d* errors? occurred outside/, // rspec
   /^Failed examples:/, // rspec
+  /^ERROR: Coverage for .* does not meet /, // vitest
+  /^Errors\s+[1-9]\d* errors?$/, // vitest, an error outside any test
+  /^Jest: Coverage for .* does not meet /, // jest
+  /^ℹ Error: [\d.]+% \w+ coverage does not meet threshold/, // node
 ]
 // A line in which a tool says that its run passed.
 const PASSED = [
@@ -74,14 +79,17 @@ const PASSED = [
   /^\d+ examples?, 0 failures$/, // rspec
   /^Done in \d[\d.]*s\.$/, // yarn
 ]
-// A failure that a tool prints right above the line with the tests that passed: a test file that did not load (vitest, jest), a
-// coverage below its limit (pytest-cov).
-const FAILED_ABOVE = [/^Test (?:Files|Suites):?\s+[1-9]\d* failed/, /^FAIL Required test coverage/]
-// Playwright prints the failed tests first and the passed ones last: `1 failed`, their names, `1 passed (520ms)`. A new run starts with
-// `Running`.
-const FAILED_FIRST = /^[1-9]\d* failed$/
-const PASSED_LAST = / passed \([\d.]+m?s\)$/
-const NEW_RUN = /^Running \d+ tests? using /
+// A failure that a pass printed after it does not take back. `failed` is the line of the failure, `pass` the pass it outweighs (without
+// one, any pass), and `isOver` tells the line after which it outweighs nothing more.
+type Outweigh = { failed: RegExp; pass?: RegExp; isOver: (line: string, isPass: boolean) => boolean }
+const OUTWEIGHS: Outweigh[] = [
+  // vitest, jest, pytest-cov: a test file that did not load or a missed coverage, right above the line with the passed tests
+  { failed: /^(?:Test (?:Files|Suites):?\s+[1-9]\d* failed|FAIL Required test coverage)/, isOver: () => true },
+  // playwright: the failed tests first and the passed ones last (`1 failed`, their names, `1 passed (520ms)`); a new run starts with `Running`
+  { failed: /^[1-9]\d* failed$/, pass: / passed \([\d.]+m?s\)$/, isOver: (line, isPass) => isPass || /^Running \d+ tests? using /.test(line) },
+  // jest: a missed coverage above the lines with its tests, the last of which is `Tests:`
+  { failed: /^Jest: Coverage for .* does not meet /, isOver: line => /^Tests:\s/.test(line) },
+]
 
 const isAny = (forms: RegExp[], line: string) => forms.some(form => form.test(line))
 
@@ -96,32 +104,35 @@ export function resultOf(text: unknown, isAnyOrder = false): Verdict | null {
     .map(line => line.trim())
     .filter(line => line !== '')
   let result: Verdict | null = null
-  let hasFailedFirst = false
-  for (const [i, line] of lines.entries()) {
-    if (NEW_RUN.test(line)) hasFailedFirst = false
-    if (isAny(FAILED, line)) {
-      result = 'failed'
-      hasFailedFirst ||= FAILED_FIRST.test(line)
-    } else if (isAny(PASSED, line)) {
-      const isFailed = isAny(FAILED_ABOVE, lines[i - 1] ?? '') || (hasFailedFirst && PASSED_LAST.test(line))
-      result = isFailed ? 'failed' : 'passed'
-      hasFailedFirst = false
+  // the failures that still outweigh a pass
+  const open = new Set<Outweigh>()
+  for (const line of lines) {
+    const isFail = isAny(FAILED, line)
+    const isPass = !isFail && isAny(PASSED, line)
+    if (isFail) result = 'failed'
+    else if (isPass) result = [...open].some(({ pass }) => pass?.test(line) ?? true) ? 'failed' : 'passed'
+    for (const outweigh of OUTWEIGHS) {
+      if (outweigh.isOver(line, isPass)) open.delete(outweigh)
+      if (outweigh.failed.test(line)) open.add(outweigh)
     }
     if (isAnyOrder && result === 'failed') break
   }
   return result
 }
 
-export function verdictOf({ command, isError, hidden, text }: Run): Verdict {
+// Null when the run says nothing about its checks: the line ends in an error while the output says that the only check passed, so
+// something else failed, or the check in a way its output does not tell.
+export function verdictOf({ command, isError, hidden, text }: Run): Verdict | null {
   const hostFailed = HIDDEN_FAILURES.has(hidden)
   const { isExitHonest, hasSeveralChecks, order } = readingOf(command)
   // An honest exit code needs no look at the output.
   if (isExitHonest) return isError || hostFailed ? 'failed' : 'passed'
   const printed = resultOf(text, order === 'any')
+  const isUntold = isError && printed === 'passed'
   // After a change to the files the host's mark may stand for a run that is outdated: the last result counts against it.
-  if (order === 'rerun' && printed !== null) return printed
+  if (order === 'rerun' && printed !== null) return isUntold ? null : printed
   if (hostFailed) return 'failed'
-  // The line ends in an error while the output says passed: with one check something else failed, with more it may be one of them.
-  if (isError && hasSeveralChecks) return 'failed'
+  // With several checks the exit error may come from one of them.
+  if (isUntold) return hasSeveralChecks ? 'failed' : null
   return printed ?? (isError ? 'failed' : 'passed')
 }

@@ -128,7 +128,7 @@ function hideLater($: Engine, name: string, stamp: number, ms: number) {
 
 // Applies the change, and once every task is done hides the list after a short while.
 // A change that answers `null` is let go: the list stays as it is, its timer and its failure are not touched.
-async function touch($: Engine, name: string, timing: Timing, change: (tasks: Task[]) => Task[] | null) {
+async function write($: Engine, name: string, timing: Timing, change: (tasks: Task[]) => Task[] | null) {
   const statuses = (list?: TaskList) => list?.tasks.map(t => t.status).join(',') ?? ''
   const now = await $.clock.now()
   const before = statuses((await read($, lists)).find(l => l.name === name))
@@ -146,25 +146,56 @@ async function touch($: Engine, name: string, timing: Timing, change: (tasks: Ta
 }
 
 // The task list the host keeps, which a resumed session starts with (measured: Claude Code 2.1.358). The line asks for it once a
-// session: at the start, or else at the first change Claude makes to a task, as after `/resume`, which raises no `session.start`.
+// session: at the start, or else at the first change Claude makes to a task, as after `/resume`, which raises no `session.start`. It
+// asks again when a change names a task it does not hold.
 
-// Whether this is the first time in the session. Read and set in one step, so that of two calls at once one is the first.
-async function isFirstAsk($: Engine) {
-  let wasAsked = false
-  await update($, isAsked, asked => {
-    wasAsked = asked
-    return true
+// How long a TaskList call may take. Measured at the start of a resumed session: about 3 ms. A hook of another mod or of the settings
+// can hold the call, and the host sets no limit on a tool call that a hook makes: without one, the task call of Claude that asks would
+// wait as long, and every change to the list after it. A later answer is dropped, since changes have passed it by then.
+const TASK_LIST_MS = 2_000
+
+// What the host lists, or null when it does not answer in time. A host without the task tools rejects the call.
+async function listTasks($: Engine): Promise<Task[] | null> {
+  let timer: ReturnType<Engine['clock']['after']> | undefined
+  const late = new Promise<null>(resolve => {
+    timer = $.clock.after(TASK_LIST_MS, () => resolve(null))
   })
-  return !wasAsked
+  try {
+    // A rejection that comes after the timeout is handled by the race as well.
+    return await Promise.race([late, $.tool.call({ tool: 'TaskList' }).then(r => tasksOf((r as ListResult).result?.tasks))])
+  } finally {
+    timer?.cancel()
+  }
 }
 
-// A host without the task tools rejects the call.
-async function askTasks($: Engine): Promise<Task[]> {
-  const listed = await safely($, 'TaskList', async () => {
-    const r = await $.tool.call({ tool: 'TaskList' })
-    return tasksOf((r as ListResult).result?.tasks)
+// The takeover that runs, or the last one that ran. Every change to the built-in list waits for it: a change written while the host
+// is asked would be overwritten by an answer that does not have it yet.
+let takeover: Promise<unknown> = Promise.resolve()
+
+// Takes the list of the host over into the line, one at a time: when `isWanted` says so, and `isWorth` finds something in the answer.
+// Answers whether it did.
+function takeOver($: Engine, timing: Timing, isWanted: () => Promise<boolean>, isWorth: (listed: Task[]) => boolean): Promise<boolean> {
+  const turn = takeover.then(async () => {
+    const isTaken = await safely($, 'TaskList', async () => {
+      if (!(await isWanted())) return false
+      await update($, isAsked, () => true)
+      const listed = await listTasks($)
+      if (listed === null || !isWorth(listed)) return false
+      await write($, BUILTIN, timing, () => listed)
+      return true
+    })
+    return isTaken === true
   })
-  return listed ?? []
+  takeover = turn
+  return turn
+}
+
+const isFirstAsk = async ($: Engine) => !(await read($, isAsked))
+
+// Every change to a list but the takeover itself.
+async function touch($: Engine, name: string, timing: Timing, change: (tasks: Task[]) => Task[] | null) {
+  if (name === BUILTIN) await takeover
+  await write($, name, timing, change)
 }
 
 // Whether the line holds the task `id` of the built-in todo tools.
@@ -346,13 +377,16 @@ export const register: Register = (on, options) => {
     // The id the tool answers with is the one TaskUpdate names; without one the item still gets an id of its own.
     const made = (r as CreatedResult).result?.task?.id ?? e.tool_use_id
     await safely($, 'TaskCreate', async () => {
-      const listed = (await isFirstAsk($)) ? await askTasks($) : []
       // The list of the host replaces the one of the line only when it tells of open tasks besides the new one: a new list starts as ever.
-      const isTaken = hasOpen(listed, String(made))
-      await touch($, BUILTIN, timing, held => {
-        const tasks = isTaken ? listed : held
+      await takeOver(
+        $,
+        timing,
+        () => isFirstAsk($),
+        listed => hasOpen(listed, String(made)),
+      )
+      await touch($, BUILTIN, timing, tasks => {
         const id = String(made ?? `created${tasks.length}`)
-        // The list of the host already has the new task, and another call may have taken it over.
+        // The list taken over from the host already has the new task.
         return tasks.some(t => t.id === id) ? tasks : [...tasks, { id, subject: plain(e.subject), status: 'pending' }]
       })
     })
@@ -365,16 +399,22 @@ export const register: Register = (on, options) => {
     if (!counts(e, r) || (r as UpdatedResult).result?.success === false) return r
     const id = String(e.taskId)
     await safely($, 'TaskUpdate', async () => {
-      // A task the line does not hold may be one of the list it was never told about.
-      const listed = (await isFirstAsk($)) || !(await holds($, id)) ? await askTasks($) : []
-      await touch($, BUILTIN, timing, held => {
-        const tasks = listed.length > 0 ? listed : held
-        return e.status === 'deleted'
+      // A task the line does not hold may be one of a list it was never told about.
+      const isTaken = await takeOver(
+        $,
+        timing,
+        async () => (await isFirstAsk($)) || !(await holds($, id)),
+        listed => listed.some(t => t.id === id),
+      )
+      // The list of the host has the change in it already.
+      if (isTaken) return
+      await touch($, BUILTIN, timing, tasks =>
+        e.status === 'deleted'
           ? tasks.filter(t => t.id !== id)
           : tasks.map(t =>
               t.id === id ? { ...t, subject: (e.subject === undefined ? '' : plain(e.subject)) || t.subject, status: statusOf(e.status, t.status) } : t,
-            )
-      })
+            ),
+      )
     })
     return r
   })
@@ -459,11 +499,10 @@ export const register: Register = (on, options) => {
     if (r.isError && !ranAndFailed(r.text)) return r
     // A command started in the background is answered at once, without an error flag and before it has run: it neither passed nor failed.
     if (e.run_in_background === true || typeof started?.backgroundTaskId === 'string') return r
-    await safely($, 'Bash', () => {
+    await safely($, 'Bash', async () => {
       const verdict = verdictOf({ command: String(e.command), isError: r.isError === true, hidden: started?.hiddenRunFailure, text: r.text })
-      return verdict === 'failed'
-        ? update($, failure, () => failureKey(checks))
-        : update($, failure, current => (current !== null && hasPassed(current, checks) ? null : current))
+      if (verdict === 'failed') await update($, failure, () => failureKey(checks))
+      if (verdict === 'passed') await update($, failure, current => (current !== null && hasPassed(current, checks) ? null : current))
     })
     return r
   })
@@ -533,11 +572,7 @@ export const register: Register = (on, options) => {
     await safely($, 'session.start', () => $.command.register({ name: 'task-line', description: 'Show or hide the task line', immediate: true }))
     const r = await next(e)
     // A list with every task finished is no news, and an empty answer changes nothing: the host drops a finished list after a few seconds.
-    await safely($, 'session.start', async () => {
-      if (!(await isFirstAsk($))) return
-      const listed = await askTasks($)
-      if (hasOpen(listed)) await touch($, BUILTIN, timing, () => listed)
-    })
+    await takeOver($, timing, () => isFirstAsk($), hasOpen)
     return r
   })
 

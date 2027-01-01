@@ -291,8 +291,6 @@ export const checkOf = (line: string): string | null => checksOf(line)[0] ?? nul
 const CHANGERS = new Set(['cp', 'mv', 'patch', 'python', 'python3', 'node', 'perl', 'ruby'])
 const GIT_CHANGES = new Set(['checkout', 'restore', 'reset', 'stash', 'apply', 'revert', 'switch'])
 function changesFiles(words: string[]): boolean {
-  // `python3 -m pytest` and `node --test` are checks, not scripts that change something
-  if (checkOfWords(words) !== null) return false
   const [first = '', ...args] = withoutPrefixes(words)
   const program = programOf(first)
   if (program === 'sed') return args.some(arg => /^(?:-\w*i|--in-place)/.test(arg))
@@ -307,23 +305,34 @@ export type Reading = {
   isExitHonest: boolean
   // More than one command of the line is a check: a pass in the output then says nothing about the others.
   hasSeveralChecks: boolean
-  // 'any': commands run side by side, their results come in no order. 'rerun': files changed between the first check and the last one,
-  // so the last result replaces the ones before. 'last': the last result counts.
+  // 'any': commands run side by side, their results come in no order. 'rerun': files changed and every check that ran before the
+  // change ran again after it, so the last result replaces the ones before. 'last': the last result counts.
   order: 'any' | 'rerun' | 'last'
+}
+
+// Whether files change after a check and every check that ran up to then runs again. `checks` holds the check of each command, or null.
+function isRunAgain(commands: string[][], checks: (string | null)[]): boolean {
+  const first = checks.findIndex(check => check !== null)
+  // `python3 -m pytest` and `node --test` are checks, not scripts that change something
+  const change = commands.findIndex((words, i) => i > first && checks[i] === null && changesFiles(words))
+  if (first === -1 || change === -1) return false
+  const after = new Set(checks.slice(change + 1))
+  return checks.slice(0, change).every(check => check === null || after.has(check))
 }
 
 export function readingOf(line: string): Reading {
   const { commands, isParallel } = readLine(line)
-  const checks = commands.flatMap((words, i) => (checkOfWords(words) === null ? [] : [i]))
-  const isExitHonest = !isParallel && checks.length === 1 && checks[0] === commands.length - 1
-  const hasSeveralChecks = checks.length > 1
+  const checks = commands.map(checkOfWords)
+  const count = checks.filter(check => check !== null).length
+  const isExitHonest = !isParallel && count === 1 && checks.at(-1) !== null
+  const hasSeveralChecks = count > 1
   if (isParallel) return { isExitHonest, hasSeveralChecks, order: 'any' }
-  const between = commands.slice((checks[0] ?? 0) + 1, checks.at(-1) ?? 0)
-  return { isExitHonest, hasSeveralChecks, order: between.some(changesFiles) ? 'rerun' : 'last' }
+  return { isExitHonest, hasSeveralChecks, order: isRunAgain(commands, checks) ? 'rerun' : 'last' }
 }
 
 // A line that ran several checks tells only that it failed, not which of them: the exit code and the host's mark are one for the whole
-// line, and the names in the output are not read. The failure is kept as the checks joined, shown as the check when there is one, and as `check` when there are several.
+// line, and the names in the output are not read. The failure is kept as the checks joined, shown as the check when there is one, and
+// as `check` when there are several.
 const JOIN = ' + '
 export const failureKey = (checks: string[]) => checks.join(JOIN)
 export const failureLabel = (key: string) => (key.includes(JOIN) ? 'check' : key)

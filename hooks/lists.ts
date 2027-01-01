@@ -37,11 +37,12 @@ export type Timing = { lingerMs: number; joinMs: number }
 
 // The touched list moves to the end: the newest list is the one drawn last. With every task done it is finished as of `now`, in the same
 // write that changes the tasks: stamped in a second one, a call landing between the two could open the list again and still find it
-// stamped, and the line would hide a list with work left (seen in the test kit only). A new task joins the finished list of its name only while
-// that list is shown and finished no longer ago than the join time; otherwise the list is over: it is dropped, and the task starts a new
-// list instead of joining the tasks of everything the name ever held. That holds by the time, not by `isHidden` alone, which only a
-// timer or the button sets (a reload drops timers). Another finished list is dropped when it is hidden or no longer shown. Of the
-// rest only the newest lists are kept. A change that answers `null` leaves `all` itself as it was: nothing is touched, moved or reopened.
+// stamped, and the line would hide a list with work left (seen in the test kit only). A new task joins the finished list of its name
+// only while that list is shown and finished no longer ago than the join time; otherwise the list is over: it is dropped, and the task
+// starts a new list instead of joining the tasks of everything the name ever held. That holds by the time, not by `isHidden` alone,
+// which only a timer or the button sets (a reload drops timers). Another finished list is dropped when it is hidden or no longer
+// shown. Of the rest only the newest lists are kept. A change that answers `null` leaves `all` itself as it was: nothing is touched,
+// moved or reopened.
 export function put(all: TaskList[], name: string, change: (tasks: Task[]) => Task[] | null, timing: Timing, now = Number.NaN): TaskList[] {
   const faded = (l: TaskList, ms: number) => l.doneAt !== null && (l.isHidden || now - l.doneAt >= ms)
   // A task joins only a list that is still shown, so the join time never reaches past the time the list is shown.
@@ -59,7 +60,7 @@ export function put(all: TaskList[], name: string, change: (tasks: Task[]) => Ta
 // works on, which waits and fails. The newest unfinished lists come first, the newest finished ones take the places that are left. With
 // every list finished the newest one is the current one.
 export function pickShown(live: TaskList[], max: number): { shown: TaskList[]; current: TaskList | undefined } {
-  const isOpen = (l: TaskList) => l.tasks.some(t => t.status !== 'done')
+  const isOpen = (l: TaskList) => hasOpen(l.tasks)
   const open = live.filter(isOpen).slice(-max)
   const picked = new Set([
     ...open,
