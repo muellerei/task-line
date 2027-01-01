@@ -1385,6 +1385,27 @@ test('without a mark the last result in the output decides: red for a failure, a
   expect(await has(band, '✕')).toBe(false)
 })
 
+test('a check behind a pipe whose timeout is missing is red, and a red that is there stays', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  const missing = printed('(eval):1: command not found: timeout')
+  await run('timeout 60 pytest | tail -5', missing)
+  expect(await has(band, 'pytest failed')).toBe(true)
+  await run('timeout 60 pytest | tail -5', missing)
+  expect(await has(band, 'pytest failed')).toBe(true)
+  await run('pytest | tail -5', printed('4 passed in 0.1s'))
+  expect(await has(band, '✕')).toBe(false)
+})
+
+test('a check that timeout cuts off turns nothing red and takes no red away', async ($, on) => {
+  const { band, run } = await checkSetup($, on)
+  const cutOff = { result: {}, isError: true, text: 'Exit code 124' }
+  await run('timeout 1 pytest', cutOff)
+  expect(await has(band, '✕')).toBe(false)
+  await run('pytest | tail -5', printed('1 failed in 0.1s'))
+  await run('timeout 1 pytest | tail -5', printed(''))
+  expect(await has(band, 'pytest failed')).toBe(true)
+})
+
 test('a mark stays a failure when the text ends with a pass', async ($, on) => {
   const { band, run } = await checkSetup($, on)
   await run('pytest | tail -5', marked('tests', '4 passed in 0.1s'))
