@@ -25,6 +25,12 @@ Options between the program and its subcommand are skipped: `npm --prefix app te
 
 A redirection and what it names are no words of the command: `make 2>&1` and `make > log` are a `make` without a target.
 
+## Shell functions
+
+The body of a function counts where the function is called: `t() { pytest | tail; }; t; sed -i ... ; t` is a check, a change and the same check again. The forms `t() { ...; }`, `function t { ...; }` and `t() ( ... )` are read, also with the body on a later line. Every word `$@` in a body stands for the words of the call, so `run() { "$@" || "$@"; }; run npm test` is `npm test`. `command`, `sudo`, `env`, `nohup`, `nice`, `exec` and `timeout` start a program, not a function, and inside its own body the name of a function is the program too: `npm() { command npm "$@"; }; npm test` is `npm test`.
+
+A function whose call cannot be seen in the line is read where it is defined, as it is written: `trap t EXIT`, `eval t`, `bash -c t`, `xargs`, `$name` or `echo "$(t)"`. A definition that does not end, or has another form, is read as it is written too. So is the whole line when its functions give more than 1,000 commands, are nested more than 100 deep or take too long to follow.
+
 ## The name has to end there
 
 `npm run test:unit` counts, while `cat pytest.ini`, `ls tsc/`, `make-dist`, `echo "run cargo test"` and `grep -r pytest .` never do.
@@ -41,10 +47,11 @@ The programs `timeout` and `gtimeout` count the same way. A check behind one of 
 
 ## When the exit code is 0 and a check failed
 
-The exit code of a line is that of its last command, so `pytest | tail -5` exits with the code of `tail`. Where the check is the only check of the line and also its last command, and no single `&` runs commands side by side, the exit code answers and the output is not read. A failure that Claude Code reports counts there too. Everywhere else:
+The exit code of a line is that of its last command, so `pytest | tail -5` exits with the code of `tail`. Where the check is the only check of the line and also its last command, and the line has no single `&`, the exit code answers and the output is not read. A failure that Claude Code reports counts there too. Everywhere else:
 
 - **Claude Code's report.** From 2.1.334 on (measured) a `Bash` result can carry `hiddenRunFailure` with `tests` or `other` when the host finds a failure in the printed text. Both make the run failed. Any other value is ignored. The field is marked as internal in the host's types, so it may change.
-- **The output.** The last line that tells a result counts, colour codes aside. With commands side by side any failure counts, since the results come in no order.
+- **The output.** The last line that tells a result counts, colour codes aside. With commands side by side any failure counts, since the results come in no order. The next point has the one exception.
+- **A single `&`.** It puts into the background what stands before it, back to the last `;` or line break, with the whole group or loop (`a && b &`, `( ... ) &`, `for ... done &`, a function call). Any failure then counts, with one exception: no check is in the background, and something was checked again after a change. That is the change in between of the next point, or one function called before and after a change, with every check from before running again (a function that runs only `echo` or `printf` does not count). A failure printed before a last result that says passed then decides nothing, also against the report of the host: there is no new red, and a red that is there stays.
 - **A change in between.** When a command after a check changes files (`cp`, `mv`, `patch`, `sed -i`, a script run by `python`, `node`, `perl` or `ruby`, `git checkout`, `restore`, `reset`, `stash`, `apply`, `revert` or `switch`) and every check that ran before it runs again after it, the runs are about different code. The last result in the output then counts, also against the report of the host.
 - **A missing program.** Behind a pipe, a run that never started prints nothing but the message of the shell, such as `command not found: timeout` (zsh, bash, sh and dash forms) or Python's `No module named pytest` for `-m pytest`. It is a result line that says failed, if the name is a word of a check's command: the program or what stands before it. A missing program of another command changes nothing.
 - **Otherwise** the host's report counts as a failure; without one the last result, and without a result line the exit code. Behind `timeout`, an exit code of 0 without a result line decides nothing, since a run that was cut off prints none; so `timeout 60 tsc | head` takes no red away.
@@ -78,5 +85,9 @@ A run can fail with every test passed, and counts as failed: a missed coverage (
 - A very long output reaches the mod only with its first 2 KB (measured with 2.1.358). It is not read, and only the host's report counts.
 - A tool whose result lines the mod does not know (`gradle`, `mvn`, `dotnet` and `phpunit` were not measured): only the host's report counts.
 - A test that fails and another that passes after it, in one line: the last result says passed, unless the host reports the failure.
+- A command inside double quotes, as in `echo "$(npm test)"`, is not read.
+- A function that stays where it is defined and is written as `function t { ...; }` is read like any command line: the first command in it is not seen.
+- Only `$@` gets the words of the call, not `$1` or `$*`.
+- A function that is called before and after a change counts as a check made again, even a small helper, if it runs something besides `echo` and `printf`. With a `&` elsewhere in the line, a failure can then go unreported when a later result says passed.
 - A printed log with a result line in it, in the same line as a check, can turn the line red.
 - A change in between is told by the command, not by what it did: a `node` script that changes nothing counts as a change.
