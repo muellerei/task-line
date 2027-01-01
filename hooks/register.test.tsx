@@ -1761,3 +1761,53 @@ test('a TaskList that throws at the first TaskCreate does not lose that task', a
   await call($, { tool: 'TaskCreate', subject: 'First', description: '', activeForm: '' })
   expect(await has(band, '0/1')).toBe(true)
 })
+
+// A subagent Claude continues with `SendMessage` raises `agent.spawn` with `resume` and the id and description of its first start
+// (measured, Claude Code 2.1.358). The host answers at once with that id.
+const spawnSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], answer: object = { model: 'sonnet', agentId: 'a1' }) => {
+  // registered before the first call on `$`, as the kit wants it
+  ;(on as never as AnyOn)('agent.spawn', () => answer)
+  const band = await startSetup($, on)
+  // `resume` and `background` are set by the host, so the input type of a plugin's own spawn has neither
+  const agents = $.agent as never as { spawn: (input: object) => Promise<unknown> }
+  const spawn = (extra: object = {}) =>
+    agents.spawn({
+      prompt: 'secret words',
+      description: 'Count files',
+      background: true,
+      resume: { agentId: 'a1' },
+      ...extra,
+    })
+  return { band, spawn }
+}
+
+test('a continued subagent is a row at once, until its end, and the answer beneath goes up unchanged', async ($, on) => {
+  // only the end of the task needs the session of the kit, which older versions lack
+  mockSession(on)
+  const writes = writesOf(on)
+  const { band, spawn } = await spawnSetup($, on)
+  expect(await spawn()).toEqual({ model: 'sonnet', agentId: 'a1' })
+  expect(await rowTexts(band)).toEqual(['↻Count filessubagent'])
+  expect(writes.join()).not.toContain('secret')
+  await append($, endText('a1'))
+  expect(await rowTexts(band)).toEqual([])
+})
+
+for (const [kind, extra] of [
+  ['a new subagent', { resume: undefined }],
+  ['a subagent in the foreground', { background: false }],
+  ['a teammate', { isTeammate: true }],
+  ['an agent of a workflow', { workflow: { runId: 'wf_1', agentIndex: 1 } }],
+] as const) {
+  test(`${kind} adds no row at agent.spawn`, async ($, on) => {
+    const { band, spawn } = await spawnSetup($, on)
+    await spawn(extra)
+    expect(await rowTexts(band)).toEqual([])
+  })
+}
+
+test('a refused agent.spawn adds no row', async ($, on) => {
+  const { band, spawn } = await spawnSetup($, on, { deny: 'no' })
+  expect(await spawn()).toEqual({ deny: 'no' })
+  expect(await rowTexts(band)).toEqual([])
+})

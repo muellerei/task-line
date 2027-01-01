@@ -61,7 +61,7 @@ While work runs in the background (a shell command started with `run_in_backgrou
 
 A task that comes without a description shows its kind in the description's place. So does a task whose description equals its command, which is what the host sends when Claude gave none. The command of a task is never shown, and neither is a description equal to it. Anything else Claude writes into a description is in the row, a command included. In a narrow window the description gives way first, then the kind; `+N` is never cut.
 
-A row appears when the call that starts a `Bash`, `Agent` or `Monitor` task is answered, also while Claude is still answering. It goes when the host reports the end of the task (finished, failed, stopped or expired) or when Claude stops it, and the next running task moves up. At the end of each answer the rows are replaced by the list of the host; an answer you stop with Esc brings no such list, so the rows stay as they are. A row has no bar, no percent and no `×`, and it never goes away on a timer: a task that is still running is not finished, and a forgotten one is what the row is for. `/task-line` hides it with the rest of the line. The cases where a row is missing or stays too long are under [Behavior and limits](#behavior-and-limits).
+A row appears when the call that starts a `Bash`, `Agent` or `Monitor` task is answered, also while Claude is still answering, and when Claude continues a finished subagent with `SendMessage`. It goes when the host reports the end of the task (finished, failed, stopped or expired) or when Claude stops it, and the next running task moves up. At the end of each answer the rows are replaced by the list of the host; an answer you stop with Esc brings no such list, so the rows stay as they are. A row has no bar, no percent and no `×`, and it never goes away on a timer: a task that is still running is not finished, and a forgotten one is what the row is for. `/task-line` hides it with the rest of the line. The cases where a row is missing or stays too long are under [Behavior and limits](#behavior-and-limits).
 
 ## Install
 
@@ -126,7 +126,7 @@ Report problems and ideas as issues at https://github.com/muellerei/task-line/is
 
 ## What it reads
 
-The lists are filled from tool calls Claude already makes, so they need no extra instruction in the prompt. In a resumed session the mod also asks Claude Code for its task list. The rows of background tasks come from tool calls as well, and from the host: its `Stop` event and its notification that a task ended.
+The lists are filled from tool calls Claude already makes, so they need no extra instruction in the prompt. In a resumed session the mod also asks Claude Code for its task list. The rows of background tasks come from tool calls as well, and from the host: its `agent.spawn` event when a subagent is continued, its `Stop` event and its notification that a task ended.
 
 | Source | Use |
 | --- | --- |
@@ -136,6 +136,7 @@ The lists are filled from tool calls Claude already makes, so they need no extra
 | `work_state_write` (the to-do list tool of [claude-mem](https://github.com/thedotmack/claude-mem), which task-line is not affiliated with, or any MCP tool of that name) | one list per `list`, items from `fields.task` and `fields.status` |
 | `update_plan` (the task list of the desktop app's Code tab) | one list, replaced by `items`, moved on by `advance`, `done` and `start`; the turn's `wrap_up` finishes it |
 | `Bash`, `Agent`, `Monitor` | a row when the call starts a background task: the `description` of the input, and from the result the id of the task and whether it ends with the answer of its caller. For `Bash` the `command`, only to compare the two |
+| the host's `agent.spawn` event | a row when a subagent is continued in the background (`resume`): its `description` and id. Not for a new subagent, a teammate or a workflow agent |
 | the host's notification on its message queue | the row of a task goes when it ends: the id and the status, and without a status whether a monitor expired or was stopped |
 | `TaskStop` | the row of the stopped task goes: `task_id` from the result |
 | `Stop` (the host's event when an answer ends) | replaces the rows of background tasks: the `id`, the `type` and the `description` of each entry of `background_tasks` (and its `command`, only to compare the two), the first two shown and the rest counted |
@@ -217,7 +218,8 @@ A test fails when a hook on another event, or on another door of the session, is
   - of every result whether the call was refused or failed
 - Where a command is a check and another command can hide its exit code, the mod reads the output of the call, looks for the last line that tells a result, and keeps nothing of it. The output of other commands is not read.
 - Of the input of `Bash`, `Agent` and `Monitor` it reads the `description` for the row, and of `Bash` the `command`. The `prompt` of `Agent` and the `command` of `Monitor` come with the call and are not read or kept for the rows.
-- It hooks the tool calls Claude makes, the end of an answer (`Stop`), the start of a session, the command `/task-line` (whose arguments it does not read), the drawing of the line, and one door of the session: the message queue. It hooks no event of your prompt.
+- It hooks the tool calls Claude makes, the start of a subagent (`agent.spawn`), the end of an answer (`Stop`), the start of a session, the command `/task-line` (whose arguments it does not read), the drawing of the line, and one door of the session: the message queue. It hooks no event of your prompt.
+- The `agent.spawn` event carries the prompt Claude gives a subagent. The mod reads `resume`, `description`, `background` and whether it is a teammate or a workflow agent, and not the prompt.
 - The message queue carries the notifications about ended tasks and also other texts: a prompt you type while Claude is answering arrives there, and in a headless run (`claude -p`) the prompt itself does (both measured with Claude Code 2.1.358), as does the report of a subagent. The mod checks how each text begins. Only of a task notification it reads on: the id and the status, and without a status whether the output of a monitor begins with the host's words for an expired or stopped one. Nothing of these texts is kept, and nothing follows from them except that rows go. A text you type that looks exactly like a notification and names a running task takes its row away until the answer ends.
 - Of a question to you it knows only that one is open, not your answer.
 

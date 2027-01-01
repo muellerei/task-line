@@ -870,9 +870,10 @@ test('ranAndFailed: a command that exited with a code counts, one that was cut o
   for (const text of other) expect(ranAndFailed(text), JSON.stringify(text)).toBe(false)
 })
 
-test('the mod hooks six events, and of your messages only the queue: no prompt door and no other door of the session', async () => {
+test('the mod hooks seven events, and of your messages only the queue: no prompt door and no other door of the session', async () => {
   // The README (Privacy) promises it. The queue carries the notifications of tasks, and also a prompt typed while an answer runs. A hook on
   // `prompt.edit` or `prompt.submit`, or on `session.append` for every door, would hand the mod more and must fail here first.
+  // `agent.spawn` carries the prompt Claude gives a subagent, which the mod does not read.
   const hooks: [string, unknown][] = []
   register(
     ((event: string, matcher: unknown) => {
@@ -881,6 +882,7 @@ test('the mod hooks six events, and of your messages only the queue: no prompt d
     {} as never,
   )
   expect([...new Set(hooks.map(([event]) => event))].sort()).toEqual([
+    'agent.spawn',
     'classic.Stop',
     'command.run',
     'session.append',
