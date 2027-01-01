@@ -139,10 +139,7 @@ async function touch($: Engine, name: string, timing: Timing, change: (tasks: Ta
   const list = (await read($, lists)).find(l => l.name === name)
   // A task moved on: the failure belonged to the step before.
   if (statuses(list) !== before) await update($, failure, () => null)
-  if (!list || list.tasks.some(t => t.status !== 'done')) return
-  const stamp = await $.clock.now()
-  await update($, lists, all => all.map(l => (l.name === name ? { ...l, doneAt: stamp } : l)))
-  hideLater($, name, stamp, timing.lingerMs)
+  if (list && list.doneAt !== null) hideLater($, name, list.doneAt, timing.lingerMs)
 }
 
 // What the mod reads of inputs and results the engine's own types do not name (tools of other plugins, the viewport of a dialog).

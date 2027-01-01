@@ -1590,3 +1590,33 @@ test('with every list finished nothing waits and nothing is red', async ($, on) 
   expect(await rows()).toHaveLength(2)
   for (const text of ['needs you', 'failed', '✕', '?']) expect(await has(band, text), text).toBe(false)
 })
+
+// Two calls of one message that the mod hears at the same time. A list with an open task has to stay, however their steps interleave.
+for (const [way, second] of Object.entries({
+  'another task is opened again': { tool: 'TaskUpdate', taskId: '1', status: 'in_progress' },
+  'a task is added': { tool: 'TaskCreate', subject: 'Third', description: '', activeForm: '' },
+})) {
+  for (const order of ['at once', 'one after the other']) {
+    test(`a list stays when its last task is finished and ${way}, ${order}`, async ($, on) => {
+      const clock = mock.clock(on)
+      engine(on)
+      let id = 0
+      answering(on, e => ({ result: e.tool === 'TaskCreate' ? { task: { id: String(++id) } } : {}, text: 'ok' }))
+      const band = await mountBand($, 'terminal')
+      const create = (subject: string) => call($, { tool: 'TaskCreate', subject, description: '', activeForm: '' })
+      await create('First')
+      await create('Second')
+      await call($, { tool: 'TaskUpdate', taskId: '1', status: 'completed' })
+      const finish = () => call($, { tool: 'TaskUpdate', taskId: '2', status: 'completed' })
+      const other = () => call($, second)
+      if (order === 'at once') await Promise.all([finish(), other()])
+      else {
+        await finish()
+        await other()
+      }
+      await clock.advance(16_000)
+      expect(await has(await mountBand($, 'terminal'), /\d\/\d/)).toBe(true)
+      expect(await has(band, '✓')).toBe(false)
+    })
+  }
+}

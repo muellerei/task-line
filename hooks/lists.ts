@@ -27,7 +27,9 @@ export const withStatus = (tasks: Task[], index: number, status: Status): Task[]
 // How long a finished list is shown, and how long after its end a new task of its name still joins it (the settings, in milliseconds).
 export type Timing = { lingerMs: number; joinMs: number }
 
-// The touched list moves to the end: the newest list is the one drawn last. A new task joins the finished list of its name only while
+// The touched list moves to the end: the newest list is the one drawn last. With every task done it is finished as of `now`, in the same
+// write that changes the tasks: stamped in a second one, a call landing between the two could open the list again and still find it
+// stamped, and the line would hide a list with work left (seen in the test kit only). A new task joins the finished list of its name only while
 // that list is shown and finished no longer ago than the join time; otherwise the list is over: it is dropped, and the task starts a new
 // list instead of joining the tasks of everything the name ever held. That holds by the time, not by `isHidden` alone, which only a
 // timer or the button sets (a reload drops timers). Another finished list is dropped when it is hidden or no longer shown. Of the
@@ -41,7 +43,8 @@ export function put(all: TaskList[], name: string, change: (tasks: Task[]) => Ta
   if (changed === null) return all
   const tasks = changed.slice(0, MAX_TASKS)
   const rest = all.filter(l => l.name !== name && !faded(l, timing.lingerMs))
-  return tasks.length === 0 ? rest : [...rest, { name, tasks, doneAt: null, isHidden: false }].slice(-MAX_KEPT_LISTS)
+  const doneAt = tasks.every(t => t.status === 'done') ? now : null
+  return tasks.length === 0 ? rest : [...rest, { name, tasks, doneAt, isHidden: false }].slice(-MAX_KEPT_LISTS)
 }
 
 // The lists to draw, at most `max` (1 or more), out of those that may still be shown, in the order of the state, and the one Claude

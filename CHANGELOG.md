@@ -16,6 +16,7 @@ All notable changes to task-line are listed here. The format follows [Keep a Cha
 ### Changed
 
 - The band shows the newest unfinished lists first and gives the places that are left to the newest finished ones, so an unfinished list no longer disappears behind two finished ones. With two unfinished lists a third one that finishes is not seen.
+- A list and the time it finished are written in one step. Before, a second call landing between the two writes could open the list again and leave it stamped as finished, so it disappeared with a task still open. This was seen in the test kit only, not in Claude Code.
 - A check that a package manager starts is named after the tool: `npx vitest` shows as `vitest failed`.
 - The mod now reads the output of a check whose exit code can hide a failure. It keeps nothing of it. See Privacy in the README.
 
