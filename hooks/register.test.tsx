@@ -1645,7 +1645,8 @@ const hostSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], task
       return { result: { task: { id: task.id } }, text: 'ok' }
     }
     const task = tasks.find(t => t.id === String(e.taskId))
-    if (task) task.status = String(e.status)
+    if (task && e.status === 'deleted') tasks.splice(tasks.indexOf(task), 1)
+    else if (task) task.status = String(e.status)
     return { result: { success: true }, text: 'ok' }
   })
   const band = await mountBand($, 'terminal')
@@ -1702,6 +1703,20 @@ test('without a start, as after /resume, the first TaskUpdate shows the whole li
   expect(await has(band, '2/3')).toBe(true)
   await update(3, 'in_progress')
   expect(calls.list).toBe(1)
+})
+
+test('without a start, a first change that deletes a task shows the rest of the list', async ($, on) => {
+  const { band, calls, update } = await hostSetup($, on, resumed())
+  await update(3, 'deleted')
+  expect(await has(band, '1/2')).toBe(true)
+  expect(await has(band, 'Task 2')).toBe(true)
+  expect(calls.list).toBe(1)
+})
+
+test('without a start, a deletion that leaves only finished tasks shows no line', async ($, on) => {
+  const { band, update } = await hostSetup($, on, [hostTask(1, 'completed'), hostTask(2, 'pending')])
+  await update(2, 'deleted')
+  expect(await has(band, /\d\/\d/)).toBe(false)
 })
 
 test('without a start, the first TaskCreate counts the open tasks that were there before', async ($, on) => {

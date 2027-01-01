@@ -132,7 +132,7 @@ The lists are filled from tool calls Claude already makes, so they need no extra
 | --- | --- |
 | `TodoWrite` | one list, replaced on each call |
 | `TaskCreate`, `TaskUpdate` | one list, items added and changed |
-| `TaskList` (the mod calls it itself) | the tasks Claude Code already keeps. Asked once in every session, at its start or else at the first `TaskCreate` or `TaskUpdate`, and again when a `TaskUpdate` names a task the line does not hold. Taken over: at the start when a task is open, for a `TaskCreate` when a task besides the new one is open, for a `TaskUpdate` when the list holds the changed task |
+| `TaskList` (the mod calls it itself) | the tasks Claude Code already keeps. Asked once in every session, at its start or else at the first `TaskCreate` or `TaskUpdate`, and again when a `TaskUpdate` names a task the line does not hold. Taken over: at the start when a task is open, for a `TaskCreate` when a task besides the new one is open, for a `TaskUpdate` when the list holds the changed task, and for one that deletes a task when a task is open |
 | `work_state_write` (the to-do list tool of [claude-mem](https://github.com/thedotmack/claude-mem), which task-line is not affiliated with, or any MCP tool of that name) | one list per `list`, items from `fields.task` and `fields.status` |
 | `update_plan` (the task list of the desktop app's Code tab) | one list, replaced by `items`, moved on by `advance`, `done` and `start`; the turn's `wrap_up` finishes it |
 | `Bash`, `Agent`, `Monitor` | a row when the call starts a background task: the `description` of the input, and from the result the id of the task and whether it ends with the answer of its caller. For `Bash` the `command`, only to compare the two |

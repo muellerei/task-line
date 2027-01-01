@@ -404,7 +404,8 @@ export const register: Register = (on, options) => {
         $,
         timing,
         async () => (await isFirstAsk($)) || !(await holds($, id)),
-        listed => listed.some(t => t.id === id),
+        // The host no longer lists a deleted task, so the open tasks that are left say that there is something to show.
+        listed => (e.status === 'deleted' ? hasOpen(listed) : listed.some(t => t.id === id)),
       )
       // The list of the host has the change in it already.
       if (isTaken) return
