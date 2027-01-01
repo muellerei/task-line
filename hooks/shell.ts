@@ -1,13 +1,34 @@
 // Reading a command line as a shell does, and finding the checks (tests, builds, linters) in it.
 
 // Commands that test or build: a failing one turns the line red, other failing commands (a grep with no match) do not. The README
-// (Failing checks) lists them: keep both in step. The name
-// must end there: `cat pytest.ini`, `ls tsc/` and `make-dist` name a file or another command.
-const CHECK_PATTERN = String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|typecheck|check)|(?:npx\s+)?(?:pytest|jest|vitest|mocha|tsc|eslint|ruff|mypy|pyright|rspec|phpunit)|(?:just|task)\s+(?:test|build|check|lint)|deno\s+(?:test|check|lint)|cargo\s+(?:test|build|check|clippy)|go\s+(?:test|build|vet)|dotnet\s+(?:test|build)|claude\s+plugin\s+(?:test|validate)|python3?\s+-m\s+pytest)`
-const CHECK = new RegExp(`^${CHECK_PATTERN}(?![\\w./-])`, 'i')
+// (Failing checks) lists them: keep both in step. The name must end there: `cat pytest.ini`, `ls tsc/` and `make-dist` name a file or
+// another command.
+// Tools that are a check by their name alone, and that a package manager can start by it (`npx vitest`, `yarn eslint`).
+const TOOLS = ['pytest', 'jest', 'vitest', 'mocha', 'tsc', 'eslint', 'ruff', 'mypy', 'pyright', 'rspec', 'phpunit', 'staticcheck']
+// Programs that are a check with one of these words only.
+const TOOL_WORDS = [
+  String.raw`playwright\s+test`,
+  String.raw`biome\s+(?:check|ci|lint)`,
+  String.raw`swift\s+(?:test|build)`,
+  String.raw`node\s+--test`,
+  String.raw`prettier\s+--check`,
+  String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|typecheck|check)`,
+  String.raw`(?:just|task)\s+(?:test|build|check|lint)`,
+  String.raw`deno\s+(?:test|check|lint)`,
+  String.raw`cargo\s+(?:test|build|check|clippy)`,
+  String.raw`go\s+(?:test|build|vet)`,
+  String.raw`dotnet\s+(?:test|build)`,
+  String.raw`claude\s+plugin\s+(?:test|validate)`,
+  String.raw`python3?\s+-m\s+(?:pytest|unittest|mypy|ruff)`,
+]
+const CHECK = new RegExp(`^(?:${[...TOOLS, ...TOOL_WORDS].join('|')})(?![\\w./-])`, 'i')
+// What a package manager can be asked to start, and the words that ask it to.
+const STARTABLE = new Set([...TOOLS, 'playwright', 'biome', 'prettier'])
+const STARTERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'bunx', 'go'])
+const START_WORDS = new Set(['exec', 'x', 'dlx', 'tool'])
 
 // Words that come before the command they start: a shell keyword, an environment assignment, a runner such as `uv run`.
-const BEFORE = new Set(['sudo', 'time', 'nice', 'nohup', 'command', 'exec', 'env', 'bunx', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{'])
+const BEFORE = new Set(['sudo', 'time', 'nice', 'nohup', 'command', 'exec', 'env', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{'])
 
 // The body of a here document is text, not commands: cut from the line after the opener to its terminator, and keep the rest of the
 // opener's own line (`cat <<EOF > f && npm test` still runs the test). A scan, not one regular expression: a pattern that backtracks
@@ -62,20 +83,28 @@ function withoutHeredocs(line: string): string {
 
 // The words of a command line as a shell reads them: quotes group a word and hide separators, an unquoted `;`, `|`, `&`, `(`, `)`,
 // a backtick or a line break ends a command, a backslash before a line break joins the lines, and the body of a here document is no command.
-export function commandsOf(line: string): string[][] {
+// A redirection (`2>&1`, `> log`, `&> log`, `< in`) and what it names are no words of the command. `isParallel` says that a single `&`
+// lets commands run side by side, or one in the background of the line.
+function readLine(line: string): { commands: string[][]; isParallel: boolean } {
   const text = withoutHeredocs(line)
   const commands: string[][] = []
+  let isParallel = false
   let words: string[] = []
   let word = ''
   let started = false
+  // The next word is what a redirection names.
+  let isTarget = false
   let quote = ''
   const endWord = () => {
-    if (started) words.push(word)
+    if (!started) return
+    if (!isTarget) words.push(word)
+    isTarget = false
     word = ''
     started = false
   }
   const endCommand = () => {
     endWord()
+    isTarget = false
     if (words.length > 0) commands.push(words)
     words = []
   }
@@ -94,15 +123,31 @@ export function commandsOf(line: string): string[][] {
       word += text[++i]
       started = true
     } else if (char === ' ' || char === '\t') endWord()
-    else if ('\n;|&()`'.includes(char)) endCommand()
-    else {
+    // not `>(` and `<(`, which start a command of their own
+    else if ((char === '>' || char === '<') && text[i + 1] !== '(') {
+      // a number right before the sign names the file descriptor and is no word
+      if (/^\d*$/.test(word)) {
+        word = ''
+        started = false
+      } else endWord()
+      while ('<>&|'.includes(text[i + 1] ?? ' ')) i++
+      isTarget = true
+    } else if (char === '&' && text[i + 1] === '>') {
+      // the start of `&>`: the `>` is read next
+    } else if ('\n;|&()`'.includes(char)) {
+      // `&&` and `|&` are no single `&`
+      if (char === '&' && text[i + 1] !== '&' && !'&|'.includes(text[i - 1] ?? ' ')) isParallel = true
+      endCommand()
+    } else {
       word += char
       started = true
     }
   }
   endCommand()
-  return commands
+  return { commands, isParallel }
 }
+
+export const commandsOf = (line: string): string[][] => readLine(line).commands
 
 // make, gradle and mvn name the work as targets or goals among options and variables, so they are not matched by the pattern above: the
 // check is the program and the first of its test, build or check goal (`make -C build test`, `mvn clean verify`). A word that an option
@@ -156,6 +201,7 @@ const FRONT_VALUES = new Map([
   ['pnpm', ['--filter', '-F', '--dir', '-C']],
   ['yarn', ['--cwd']],
   ['bun', ['--cwd']],
+  ['npx', ['-p', '--package']],
 ])
 function withoutFrontOptions(program: string, args: string[]): string[] {
   if (program === 'cargo') return args[0]?.startsWith('+') ? args.slice(1) : args
@@ -166,23 +212,65 @@ function withoutFrontOptions(program: string, args: string[]): string[] {
   return args.slice(i)
 }
 
-// The check one command runs, in a form that matches the same check run again with other arguments, or null.
-function checkOfWords(all: string[]): string | null {
+// A command without what comes before the program: `FOO=1 uv run pytest -x` is `pytest -x`.
+function withoutPrefixes(words: string[]): string[] {
   let i = 0
-  while (i < all.length) {
-    const word = all[i]!
-    const next = all[i + 1]
+  while (i < words.length) {
+    const word = words[i]!
+    const next = words[i + 1]
     if (/^[A-Za-z_]\w*=/.test(word) || BEFORE.has(word)) i += 1
     else if ((word === 'uv' || word === 'poetry' || word === 'pipenv') && next === 'run') i += 2
     else if ((word === 'bundle' || word === 'pnpm') && next === 'exec') i += 2
     else break
   }
-  const [first, ...rest] = all.slice(i)
+  return words.slice(i)
+}
+
+// A path names the program by its last part: ./gradlew, node_modules/.bin/eslint
+const programOf = (word: string) => word.slice(word.lastIndexOf('/') + 1).toLowerCase()
+
+// The tool a package manager starts by its name, with its arguments, or null: `pnpm exec vitest run` starts `vitest run`.
+function startedTool(program: string, args: string[]): string[] | null {
+  if (!STARTERS.has(program)) return null
+  let tool = START_WORDS.has(args[0] ?? '') ? args.slice(1) : args
+  while (tool[0]?.startsWith('-')) tool = tool.slice(1)
+  return STARTABLE.has(programOf(tool[0] ?? '')) ? tool : null
+}
+
+// The options of node that take the next word as their value, as far as they can stand before `--test`.
+const NODE_VALUES = ['--import', '--require', '-r', '--loader', '--env-file', '--test-reporter', '--test-reporter-destination']
+// `node --test` runs tests; after the name of a script the words belong to the script.
+function isNodeTest(args: string[]): boolean {
+  for (let i = 0; i < args.length && args[i]!.startsWith('-'); i++) {
+    if (args[i] === '--test') return true
+    if (NODE_VALUES.includes(args[i]!)) i++
+  }
+  return false
+}
+
+// The words of a program that the pattern of the checks can read: what stands between the program and its subcommand is taken out, and
+// for a program whose check is an option (`node --test`, `prettier -c`) that option is put first.
+function argumentsOf(program: string, args: string[]): string[] {
+  if (program === 'node') return isNodeTest(args) ? ['--test'] : args
+  if (program === 'prettier') return args.some(arg => arg === '--check' || arg === '-c') ? ['--check'] : []
+  if (program === 'python' || program === 'python3') {
+    const at = args.indexOf('-m')
+    return at > 0 && args.slice(0, at).every(arg => arg.startsWith('-')) ? args.slice(at) : args
+  }
+  return args
+}
+
+// The check one command runs, in a form that matches the same check run again with other arguments, or null.
+function checkOfWords(words: string[]): string | null {
+  const [first, ...rest] = withoutPrefixes(words)
   if (first === undefined) return null
-  // a path names the program by its last part: ./gradlew, node_modules/.bin/eslint
-  const program = first.slice(first.lastIndexOf('/') + 1).toLowerCase()
+  const program = programOf(first)
   if (GOAL_PROGRAMS.has(program)) return goalCheck(program, rest)
-  const found = [program, ...withoutFrontOptions(program, rest)].join(' ').match(CHECK)
+  const args = withoutFrontOptions(program, rest)
+  const tool = startedTool(program, args)
+  // a tool has one name, whatever starts it: a failure of `npx vitest` is taken away by `vitest`
+  if (tool) return checkOfWords(tool)
+  const found = [program, ...argumentsOf(program, args)].join(' ').match(CHECK)
   return found ? found[0].toLowerCase().replace(/\s+/g, ' ') : null
 }
 
@@ -199,12 +287,47 @@ export function checksOf(line: string): string[] {
 // The first check of a command line, or null.
 export const checkOf = (line: string): string | null => checksOf(line)[0] ?? null
 
-// A line that ran several checks tells only that it failed, not which of them: the exit code is one for the whole line. The failure
-// is kept as the checks joined, shown as the check when there is one, and as `check` when there are several.
+// Commands that change files, so that the run after them is a run on something else.
+const CHANGERS = new Set(['cp', 'mv', 'patch', 'python', 'python3', 'node', 'perl', 'ruby'])
+const GIT_CHANGES = new Set(['checkout', 'restore', 'reset', 'stash', 'apply', 'revert', 'switch'])
+function changesFiles(words: string[]): boolean {
+  // `python3 -m pytest` and `node --test` are checks, not scripts that change something
+  if (checkOfWords(words) !== null) return false
+  const [first = '', ...args] = withoutPrefixes(words)
+  const program = programOf(first)
+  if (program === 'sed') return args.some(arg => /^(?:-\w*i|--in-place)/.test(arg))
+  if (program === 'git') return GIT_CHANGES.has(args[0] ?? '')
+  return CHANGERS.has(program)
+}
+
+// How the results of a line with checks relate to each other and to its exit code.
+export type Reading = {
+  // The exit code answers for the check: it is the only one and the last command, and nothing runs beside it. `cd app && npm test` is
+  // such a line, `npm test | tail`, `npm test; date` and `npm test || true` are not.
+  isExitHonest: boolean
+  // More than one command of the line is a check: a pass in the output then says nothing about the others.
+  hasSeveralChecks: boolean
+  // 'any': commands run side by side, their results come in no order. 'rerun': files changed between the first check and the last one,
+  // so the last result replaces the ones before. 'last': the last result counts.
+  order: 'any' | 'rerun' | 'last'
+}
+
+export function readingOf(line: string): Reading {
+  const { commands, isParallel } = readLine(line)
+  const checks = commands.flatMap((words, i) => (checkOfWords(words) === null ? [] : [i]))
+  const isExitHonest = !isParallel && checks.length === 1 && checks[0] === commands.length - 1
+  const hasSeveralChecks = checks.length > 1
+  if (isParallel) return { isExitHonest, hasSeveralChecks, order: 'any' }
+  const between = commands.slice((checks[0] ?? 0) + 1, checks.at(-1) ?? 0)
+  return { isExitHonest, hasSeveralChecks, order: between.some(changesFiles) ? 'rerun' : 'last' }
+}
+
+// A line that ran several checks tells only that it failed, not which of them: the exit code and the host's mark are one for the whole
+// line, and the names in the output are not read. The failure is kept as the checks joined, shown as the check when there is one, and as `check` when there are several.
 const JOIN = ' + '
 export const failureKey = (checks: string[]) => checks.join(JOIN)
 export const failureLabel = (key: string) => (key.includes(JOIN) ? 'check' : key)
-// A line that exited with 0 passed every check it ran, so it takes away a failure whose checks were all among them.
+// A line whose run passed (see `verdictOf`) passed every check it ran, so it takes away a failure whose checks were all among them.
 export const hasPassed = (key: string, passed: string[]) => key.split(JOIN).every(check => passed.includes(check))
 
 // What the tool answers for a command that ran and exited with a code other than 0 (measured: `Exit code 254`, then the output).

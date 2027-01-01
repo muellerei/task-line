@@ -21,6 +21,10 @@ Options between the program and its subcommand are skipped: `npm --prefix app te
 
 `FOO=1`, `sudo`, `time`, `env`, `uv run`, `poetry run`, `bundle exec` and `pnpm exec` are skipped. So `cd app && npm test` and `FOO=1 uv run pytest -x` count.
 
+`npm`, `pnpm`, `yarn`, `bun`, `npx`, `bunx` and `go tool` can start a tool by its name, also after `exec`, `x` or `dlx` and options (`pnpm -s exec vitest`, `npx --no-install eslint`). The check then has the name of the tool, so a red of `npx vitest` is taken away by `vitest`.
+
+A redirection and what it names are no words of the command: `make 2>&1` and `make > log` are a `make` without a target.
+
 ## The name has to end there
 
 `npm run test:unit` counts, while `cat pytest.ini`, `ls tsc/`, `make-dist`, `echo "run cargo test"` and `grep -r pytest .` never do.
@@ -32,3 +36,42 @@ A command that you interrupted, that ran into its timeout, that was started in t
 - an interrupt: `Exit code 137` and a line that says so
 - a timeout: `Exit code 143` and a line that says so
 - a background start: an answer at once, before the command has run
+
+## When the exit code is 0 and a check failed
+
+The exit code of a line is that of its last command, so `pytest | tail -5` exits with the code of `tail`. Where the check is the only one of the line and its last command, and no single `&` runs commands side by side, the exit code answers and the output is not read. Everywhere else:
+
+- **Claude Code's report.** From 2.1.334 on (measured) a `Bash` result can carry `hiddenRunFailure` with `tests` or `other` when the host finds a failure in the printed text. Both make the run failed. Any other value is ignored. The field is marked as internal in the host's types, so it may change.
+- **The output.** The last line that tells a result counts, colour codes aside. With commands side by side any failure counts, since the results come in no order.
+- **A change in between.** When a command between the first and the last check changes files (`cp`, `mv`, `patch`, `sed -i`, a script run by `python`, `node`, `perl` or `ruby`, `git checkout`, `restore`, `reset`, `stash`, `apply`, `revert` or `switch`), the runs are about different code. The last result in the output then counts, also against the report of the host.
+- **Otherwise** the host's report counts as a failure; without one the last result, and without a result line the exit code.
+- **A line that ends in an error** while the output says passed: with one check something else failed, so the check counts as passed. With several checks the error stands, since it may come from one of them.
+
+Lines the mod reads as a result:
+
+| Tool                            | Failed                                                                                                                 | Passed                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| pytest, vitest, jest, deno      | `1 failed`, `1 error in`, `FAILED tests/a.py::b`                                                                       | `4 passed`                                                   |
+| mocha, bun test                 | `1 failing`, `2 fail`, `(fail)`                                                                                        | `1 passing`, `0 fail`                                        |
+| node --test                     | `ℹ fail 1`, `✖ failing tests:`                                                                                         | `ℹ fail 0`                                                   |
+| unittest                        | `FAILED (errors=1)`, `NO TESTS RAN`                                                                                    | `OK`                                                         |
+| go                              | `FAIL`, `--- FAIL:`, `a.go:1:2: ...`, `vet: ...`                                                                       | `ok`                                                         |
+| cargo                           | `test result: FAILED`, `error[E0425]:`, `error: could not compile`                                                     | `test result: ok`, `Finished`                                |
+| tsc                             | `error TS2322:`                                                                                                        | none                                                         |
+| ruff, mypy, pyright, eslint     | `Found 1 error`, `1 error, 0 warnings`, `✖ 1 problem (1 error`                                                         | `All checks passed`, `Success: no issues found`, `0 errors,` |
+| prettier, biome                 | `[warn] Code style issues`, `× Some errors were emitted`                                                               | `All matched files use Prettier`, `No fixes applied`         |
+| playwright, rspec               | `1 failed`, `Error: No tests found`, `2 examples, 1 failure`                                                           | `1 passed`, `0 failures`                                     |
+| swift                           | `with 1 failure`, `✘ Test run with`, `error:` after a `.swift` position                                                | `with 0 failures`, `✔ Test run with`, `Build complete!`      |
+| claude plugin test and validate | `claude plugin test: ...: no hooks module`, `✘ Validation failed`                                                      | `✔ Validation passed`                                        |
+| make, npm, pnpm, yarn, bun      | `make: ***`, `npm error`, `ELIFECYCLE`, `error Command failed`, `error: script ... exited`, `error: Could not resolve` | `Done in 0.5s.`                                              |
+
+A test file that did not load (`Test Files  1 failed`) or a coverage below its limit, printed right above the passed tests, counts as failed. Playwright prints its failed tests first, so its `1 passed` after a `1 failed` does not take the failure away.
+
+### What this does not see
+
+- An output that no longer shows the failure: `| head -3`, `| grep -c .`, `> /dev/null`, or a `tail` that cuts off a summary.
+- A very long output reaches the mod only with its first 2 KB (measured with 2.1.358). It is not read, and only the host's report counts.
+- A tool whose result lines the mod does not know (`gradle`, `mvn`, `dotnet` and `phpunit` were not measured): only the host's report counts.
+- A test that fails and another that passes after it, in one line: the last result says passed, unless the host reports the failure.
+- A printed log with a result line in it, in the same line as a check, can turn the line red.
+- A change in between is told by the command, not by what it did: a `node` script that changes nothing counts as a change, and so does a repeated check of another program.

@@ -14,7 +14,7 @@ Open an [issue](https://github.com/muellerei/task-line/issues) or start a [discu
 
 ## A tool that's missing
 
-If the line doesn't turn red when a test or build tool you use fails, task-line probably doesn't know that program yet. Tell me which one, or add it yourself if you feel like it (the table under Failing checks in the README shows what counts), and I'll show you where.
+If the line doesn't turn red when a test or build tool you use fails, task-line probably doesn't know that program yet, or not the form of its output behind a pipe. A piece of the real output in the issue helps a lot, with made-up names. Tell me which tool, or add it yourself if you feel like it (the table under Failing checks in the README shows what counts), and I'll show you where.
 
 ## Build and check
 
@@ -38,7 +38,7 @@ Not sure about any of it? Open the pull request anyway and we'll sort it out tog
 
 ## Things to talk about first
 
-task-line is a small, simple helper, and it reads little: the tool calls Claude makes, the end of an answer and the host's notice that a background task ended (see Privacy in the README for the full list, including what reaches the mod from the message queue). No files, no network, and nothing of what you type is kept. That is on purpose. If you have an idea that would change that, or make it a lot bigger, tell me first. It doesn't mean the idea is unwelcome. A good idea can change my mind, so open an issue or a discussion and let's talk.
+task-line is a small, simple helper, and it reads little: the tool calls Claude makes, the output of a check whose exit code can hide a failure, the end of an answer and the host's notice that a background task ended (see Privacy in the README for the full list, including what reaches the mod from the message queue). No files, no network, and nothing of what you type is kept. That is on purpose. If you have an idea that would change that, or make it a lot bigger, tell me first. It doesn't mean the idea is unwelcome. A good idea can change my mind, so open an issue or a discussion and let's talk.
 
 If you find something that could be used to attack the mod, please don't post it in public. Use the repository's private security report instead (the Security tab, "Report a vulnerability").
 
