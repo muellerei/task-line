@@ -5,7 +5,7 @@ import type { Item, RunningTask, Task, TaskList } from '../types'
 import { SHOWN_MAX, endOf, itemsOf, labelIn, labelOf, rowShapeOf, withStarters, withTask, withoutTask } from './background'
 import { LIST_MAX, plain, fit, width } from './cells'
 import { timingOf } from './config'
-import { BUILTIN, closeTasks, issue, pickShown, put, statusOf, withStatus, writeTask } from './lists'
+import { BUILTIN, closeTasks, hasOpen, issue, pickShown, put, statusOf, tasksOf, withStatus, writeTask } from './lists'
 import type { Timing } from './lists'
 import { DEFAULT_COLUMNS, PERCENT_WIDTH, layout, progressOf, rowOf } from './layout'
 import type { Row } from './layout'
@@ -21,6 +21,9 @@ const isOff = atom({ plugin: 'task-line', key: 'isOff' } as const, false)
 const failure = atom({ plugin: 'task-line', key: 'failure' } as const, null as string | null)
 // What runs in the background, in the order it started. Every stop replaces it with the list of the host.
 const background = atom({ plugin: 'task-line', key: 'running' } as const, [] as RunningTask[])
+
+// Whether the host was asked for its task list in this session.
+const isAsked = atom({ plugin: 'task-line', key: 'isAsked' } as const, false)
 
 // The tool of claude-mem's to-do list, whatever the plugin is called in the person's setup: told by how its name ends.
 const WORK_STATE = /^mcp__.+__work_state_write$/
@@ -142,10 +145,36 @@ async function touch($: Engine, name: string, timing: Timing, change: (tasks: Ta
   if (list && list.doneAt !== null) hideLater($, name, list.doneAt, timing.lingerMs)
 }
 
+// The task list the host keeps, which a resumed session starts with (measured: Claude Code 2.1.358). The line asks for it once a
+// session: at the start, or else at the first change Claude makes to a task, as after `/resume`, which raises no `session.start`.
+
+// Whether this is the first time in the session. Read and set in one step, so that of two calls at once one is the first.
+async function isFirstAsk($: Engine) {
+  let wasAsked = false
+  await update($, isAsked, asked => {
+    wasAsked = asked
+    return true
+  })
+  return !wasAsked
+}
+
+// A host without the task tools rejects the call.
+async function askTasks($: Engine): Promise<Task[]> {
+  const listed = await safely($, 'TaskList', async () => {
+    const r = await $.tool.call({ tool: 'TaskList' })
+    return tasksOf((r as ListResult).result?.tasks)
+  })
+  return listed ?? []
+}
+
+// Whether the line holds the task `id` of the built-in todo tools.
+const holds = async ($: Engine, id: string) => (await read($, lists)).some(l => l.name === BUILTIN && l.tasks.some(t => t.id === id))
+
 // What the mod reads of inputs and results the engine's own types do not name (tools of other plugins, the viewport of a dialog).
 type WorkStateInput = { list?: unknown; fields?: Record<string, unknown> }
 type PlanInput = { items?: unknown; advance?: unknown; done?: unknown; start?: unknown }
 type CreatedResult = { result?: { task?: { id?: unknown } } }
+type ListResult = { result?: { tasks?: unknown } }
 type UpdatedResult = { result?: { success?: unknown } }
 type CallInput = { agentId?: string; description?: unknown }
 // A task that ends with the final answer of its caller (`...EndsWithFinalResponse`) gets no row: the host kills it then, says nothing and
@@ -316,9 +345,17 @@ export const register: Register = (on, options) => {
     if (!counts(e, r)) return r
     // The id the tool answers with is the one TaskUpdate names; without one the item still gets an id of its own.
     const made = (r as CreatedResult).result?.task?.id ?? e.tool_use_id
-    await safely($, 'TaskCreate', () =>
-      touch($, BUILTIN, timing, tasks => [...tasks, { id: String(made ?? `created${tasks.length}`), subject: plain(e.subject), status: 'pending' }]),
-    )
+    await safely($, 'TaskCreate', async () => {
+      const listed = (await isFirstAsk($)) ? await askTasks($) : []
+      // The list of the host replaces the one of the line only when it tells of open tasks besides the new one: a new list starts as ever.
+      const isTaken = hasOpen(listed, String(made))
+      await touch($, BUILTIN, timing, held => {
+        const tasks = isTaken ? listed : held
+        const id = String(made ?? `created${tasks.length}`)
+        // The list of the host already has the new task, and another call may have taken it over.
+        return tasks.some(t => t.id === id) ? tasks : [...tasks, { id, subject: plain(e.subject), status: 'pending' }]
+      })
+    })
     return r
   })
 
@@ -327,15 +364,18 @@ export const register: Register = (on, options) => {
     // The tool answers `success: false` (with an `error`) for an update it did not make: then nothing changed.
     if (!counts(e, r) || (r as UpdatedResult).result?.success === false) return r
     const id = String(e.taskId)
-    await safely($, 'TaskUpdate', () =>
-      touch($, BUILTIN, timing, tasks =>
-        e.status === 'deleted'
+    await safely($, 'TaskUpdate', async () => {
+      // A task the line does not hold may be one of the list it was never told about.
+      const listed = (await isFirstAsk($)) || !(await holds($, id)) ? await askTasks($) : []
+      await touch($, BUILTIN, timing, held => {
+        const tasks = listed.length > 0 ? listed : held
+        return e.status === 'deleted'
           ? tasks.filter(t => t.id !== id)
           : tasks.map(t =>
               t.id === id ? { ...t, subject: (e.subject === undefined ? '' : plain(e.subject)) || t.subject, status: statusOf(e.status, t.status) } : t,
-            ),
-      ),
-    )
+            )
+      })
+    })
     return r
   })
 
@@ -480,7 +520,14 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await safely($, 'session.start', () => $.command.register({ name: 'task-line', description: 'Show or hide the task line', immediate: true }))
-    return next(e)
+    const r = await next(e)
+    // A list with every task finished is no news, and an empty answer changes nothing: the host drops a finished list after a few seconds.
+    await safely($, 'session.start', async () => {
+      if (!(await isFirstAsk($))) return
+      const listed = await askTasks($)
+      if (hasOpen(listed)) await touch($, BUILTIN, timing, () => listed)
+    })
+    return r
   })
 
   on('command.run', { command: 'task-line' }, async $ => {

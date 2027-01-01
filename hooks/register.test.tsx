@@ -1620,3 +1620,144 @@ for (const [way, second] of Object.entries({
     })
   }
 }
+
+// The host's task list as `TaskList` answers it (measured, Claude Code 2.1.358): every task it keeps, finished ones too, no deleted ones.
+const hostTask = (id: number, status: string) => ({ id: String(id), subject: `Task ${id}`, status, blockedBy: [] })
+type HostTask = ReturnType<typeof hostTask>
+
+// A host that keeps `tasks`: TaskCreate and TaskUpdate change them, TaskList answers them and counts its calls.
+const hostSetup = async ($: TestEngine, on: Parameters<typeof answerOk>[0], tasks: HostTask[]) => {
+  mock.clock(on)
+  engine(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const calls = { list: 0 }
+  answering(on, e => {
+    if (e.tool === 'TaskList') {
+      calls.list++
+      return { result: { tasks: [...tasks] }, text: 'ok' }
+    }
+    if (e.tool === 'TaskCreate') {
+      const task = hostTask(tasks.length + 1, 'pending')
+      tasks.push(task)
+      return { result: { task: { id: task.id } }, text: 'ok' }
+    }
+    const task = tasks.find(t => t.id === String(e.taskId))
+    if (task) task.status = String(e.status)
+    return { result: { success: true }, text: 'ok' }
+  })
+  const band = await mountBand($, 'terminal')
+  const start = () => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const create = () => call($, { tool: 'TaskCreate', subject: `Task ${tasks.length + 1}`, description: '', activeForm: '' })
+  const update = (id: number, status: string) => call($, { tool: 'TaskUpdate', taskId: String(id), status })
+  return { band, calls, start, create, update }
+}
+const resumed = () => [hostTask(1, 'completed'), hostTask(2, 'in_progress'), hostTask(3, 'pending')]
+
+test('a resumed session shows the task list of the host at its start, and asks for it once', async ($, on) => {
+  const { band, calls, start, create, update } = await hostSetup($, on, resumed())
+  await start()
+  expect(await has(band, '1/3')).toBe(true)
+  expect(await has(band, 'Task 2')).toBe(true)
+  await update(2, 'completed')
+  await create()
+  expect(await has(band, '2/4')).toBe(true)
+  await start()
+  expect(calls.list).toBe(1)
+})
+
+for (const [kind, tasks] of [
+  ['every task finished', [hostTask(1, 'completed')]],
+  ['no task', []],
+] as const) {
+  test(`at a start with ${kind} there is no line`, async ($, on) => {
+    const { band, start } = await hostSetup($, on, [...tasks])
+    await start()
+    expect(await has(band, /\d\/\d/)).toBe(false)
+    expect(await has(band, 'engine')).toBe(true)
+  })
+}
+
+test('a host without the task tools, which throws for TaskList, gets no line and no error', async ($, on) => {
+  mock.clock(on)
+  engine(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  answering(on, e => {
+    if (e.tool === 'TaskList') throw new Error('No such tool: TaskList')
+    return { result: {}, text: 'ok' }
+  })
+  const band = await mountBand($, 'terminal')
+  const started = await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  expect(started).toEqual({ cwd: '/work' })
+  expect(await has(band, /\d\/\d/)).toBe(false)
+  await call($, { tool: 'TaskCreate', subject: 'First', description: '', activeForm: '' })
+  expect(await has(band, '0/1')).toBe(true)
+})
+
+test('without a start, as after /resume, the first TaskUpdate shows the whole list with the new status', async ($, on) => {
+  const { band, calls, update } = await hostSetup($, on, resumed())
+  await update(2, 'completed')
+  expect(await has(band, '2/3')).toBe(true)
+  await update(3, 'in_progress')
+  expect(calls.list).toBe(1)
+})
+
+test('without a start, the first TaskCreate counts the open tasks that were there before', async ($, on) => {
+  const { band, create } = await hostSetup($, on, resumed())
+  await create()
+  expect(await has(band, '1/4')).toBe(true)
+})
+
+test('two TaskCreate at once after /resume add no task twice', async ($, on) => {
+  const { band, calls, create } = await hostSetup($, on, resumed())
+  await Promise.all([create(), create()])
+  expect(await has(band, '1/5')).toBe(true)
+  expect(calls.list).toBe(1)
+})
+
+test('when all earlier tasks are finished, a new task starts a new list', async ($, on) => {
+  const { band, create } = await hostSetup($, on, [hostTask(1, 'completed')])
+  await create()
+  expect(await has(band, '0/1')).toBe(true)
+})
+
+test('in a new session everything is as before, and TaskList is asked once', async ($, on) => {
+  const { band, calls, start, create, update } = await hostSetup($, on, [])
+  await start()
+  await create()
+  await create()
+  await update(1, 'completed')
+  expect(await has(band, '1/2')).toBe(true)
+  expect(calls.list).toBe(1)
+})
+
+test('a TaskUpdate of a task the line does not know asks the host again', async ($, on) => {
+  const tasks: HostTask[] = []
+  const { band, calls, start, create, update } = await hostSetup($, on, tasks)
+  await start()
+  await create()
+  // a task the line has not heard of, as one that a subagent added
+  tasks.push(hostTask(2, 'pending'))
+  await update(2, 'in_progress')
+  expect(await has(band, '0/2')).toBe(true)
+  expect(await has(band, 'Task 2')).toBe(true)
+  expect(calls.list).toBe(2)
+})
+
+test('a subagent that changes a task does not make the line ask', async ($, on) => {
+  const { band, calls } = await hostSetup($, on, resumed())
+  await call($, { tool: 'TaskUpdate', taskId: '2', status: 'completed', agentId: 'a1' })
+  expect(calls.list).toBe(0)
+  expect(await has(band, /\d\/\d/)).toBe(false)
+})
+
+test('a TaskList that throws at the first TaskCreate does not lose that task', async ($, on) => {
+  mock.clock(on)
+  engine(on)
+  answering(on, e => {
+    if (e.tool === 'TaskList') throw new Error('No such tool: TaskList')
+    return { result: {}, text: 'ok' }
+  })
+  const band = await mountBand($, 'terminal')
+  await call($, { tool: 'TaskCreate', subject: 'First', description: '', activeForm: '' })
+  expect(await has(band, '0/1')).toBe(true)
+})

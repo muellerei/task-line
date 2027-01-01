@@ -1,6 +1,7 @@
 // The lists the line shows: statuses, and how a change is put into the list of a name.
 
 import type { Status, Task, TaskList } from '../types'
+import { plain } from './cells'
 
 // The built-in todo tools share one list; work_state_write has one per `list`.
 export const BUILTIN = 'Tasks'
@@ -20,6 +21,13 @@ const STATUS_OF = new Map<string, Status>([
 ])
 
 export const statusOf = (raw: unknown, fallback: Status): Status => STATUS_OF.get(String(raw)) ?? fallback
+
+// The tasks of the host's answer to `TaskList`; of each the id, the subject and the status are read. Anything but a list is no task.
+export const tasksOf = (listed: unknown): Task[] =>
+  Array.isArray(listed) ? listed.map(task => ({ id: String(task?.id), subject: plain(task?.subject), status: statusOf(task?.status, 'pending') })) : []
+
+// Whether a list of the host has something the line would not know without it: a task still open besides the one a call just made.
+export const hasOpen = (tasks: Task[], made?: string) => tasks.some(task => task.id !== made && task.status !== 'done')
 
 // The task at `index` with `status`; an index outside the list changes nothing.
 export const withStatus = (tasks: Task[], index: number, status: Status): Task[] => tasks.map((t, i) => (i === index ? { ...t, status } : t))

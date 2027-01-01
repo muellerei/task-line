@@ -15,6 +15,6 @@ export type RunningTask = Item & { id: string | null; startedBy: string | null }
 
 declare module 'claude-code' {
   interface PluginState {
-    'task-line': { lists: TaskList[]; questions: number; failure: string | null; isOff: boolean; running: RunningTask[] }
+    'task-line': { lists: TaskList[]; questions: number; failure: string | null; isOff: boolean; running: RunningTask[]; isAsked: boolean }
   }
 }
