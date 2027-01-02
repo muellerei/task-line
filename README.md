@@ -74,6 +74,15 @@ Run these inside Claude Code:
 
 Or from a shell: `claude plugin marketplace add muellerei/task-line`, then `claude plugin install task-line@muellerei-mods`. Then run `/reload-plugins`. The line needs a todo list to read: see [Requirements](#requirements).
 
+To update, run these in a shell, in this order, and restart Claude Code:
+
+```bash
+claude plugin marketplace update muellerei-mods
+claude plugin update task-line@muellerei-mods
+```
+
+The second command alone can report that the old version is the latest, because it compares with the local copy of the marketplace. The first command refreshes that copy.
+
 ## Requirements
 
 - **Claude Code 2.1.287 or later.** Mods are on by default from that version (an administrator can switch them off). Tested with 2.1.327. The report of Claude Code about a failure that an exit code of 0 hides was seen from 2.1.334 on (measured with 2.1.354, 2.1.357 and 2.1.358, not with 2.1.327): before that only the output tells it.

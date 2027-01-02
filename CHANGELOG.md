@@ -4,6 +4,10 @@ All notable changes to task-line are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- The README says how to update: refresh the marketplace, then update the mod. With the second command alone, Claude Code 2.1.358 reported 0.6.0 as the latest version although 0.7.0 was out.
+
 ## [0.7.0] - 2027-01-02
 
 Checked by hand in the terminal with Claude Code 2.1.358, not in the desktop app: a failing check behind a pipe (unittest, pytest, vitest, tsc, and `npm test` without a `package.json`), a program that is missing, a run cut off by a stand-in for `timeout`, a check inside a shell function, also with another command or the check itself in the background, the list after `--resume` and after `/resume`, a subagent continued with `SendMessage`, and two open lists with a newer finished one, also above the question dialog.
